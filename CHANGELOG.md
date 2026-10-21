@@ -23,6 +23,22 @@ While the version is below 1.0, breaking changes may land in minor releases.
   platform-specific code. `cargo install unpushed` is the way in on all three —
   there are no prebuilt BSD binaries.
 
+### Changed
+
+- The repository actions — `p`, `b`, `B`, `g`, `f`, `r` and `Enter` — now work
+  from the diff view too. Reading a diff is exactly when you decide to push it,
+  and having to go back up two levels first was friction.
+
+### Fixed
+
+- After a successful push, the commit tree and diff now close and you are back
+  on the overview. They used to stay open, still listing the commits that had
+  just gone out, which read as if the push had done nothing. A refused push
+  still keeps the tree open — that is when you want to look.
+- After a rebase the commit tree re-reads the commits and the diff closes. A
+  rebase replays the commits under new hashes, so both were pointing at commits
+  that no longer existed.
+
 ## [0.4.0] - 2026-10-19
 
 ### Added

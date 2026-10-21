@@ -24,7 +24,10 @@ fn help(app: &App) -> &'static str {
             "j/k move · Space fold · → open · ← back · Enter actions · p push · \
              b/B rebase · g gitui · f fetch · r refresh · q quit"
         }
-        Focus::Diff => "j/k · PgUp/PgDn · Home/End scroll · ← back · q quit",
+        Focus::Diff => {
+            "j/k · PgUp/PgDn · Home/End scroll · ← back · Enter actions · p push · \
+             b/B rebase · g gitui · q quit"
+        }
     }
 }
 

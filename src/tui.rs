@@ -56,7 +56,9 @@ fn event_loop(
 
     loop {
         while let Ok(result) = results.try_recv() {
-            app.apply(result);
+            for job in app.apply(result) {
+                pool.submit(job);
+            }
         }
 
         // Driven by elapsed time, not by loop iterations: a held-down key makes
@@ -126,7 +128,7 @@ fn event_loop(
                 match result {
                     Ok(()) => pool.submit(Job::Scan(index)),
                     Err(err) => {
-                        app.apply(JobResult::Fetched {
+                        let _ = app.apply(JobResult::Fetched {
                             index,
                             result: Err(err),
                         });

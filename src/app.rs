@@ -537,8 +537,13 @@ impl App {
     }
 
     /// Feeds the result of background work back into the state.
-    pub fn apply(&mut self, result: JobResult) {
+    ///
+    /// Returns work that follows from it — a rebase rewrites the commits, so
+    /// an open panel has to read them again or it keeps showing hashes that no
+    /// longer exist.
+    pub fn apply(&mut self, result: JobResult) -> Vec<Job> {
         let anchor = self.selected();
+        let mut follow_up = Vec::new();
         match result {
             JobResult::Scanned { index, outcome } => {
                 if let Some(row) = self.rows.get_mut(index) {
@@ -565,9 +570,20 @@ impl App {
                 }
             }
             JobResult::Rebased { index, outcome } => {
+                let rebased = matches!(outcome, RebaseOutcome::Rebased { .. });
                 if let Some(row) = self.rows.get_mut(index) {
                     row.set_busy(Activity::Rebasing, false);
                     row.note = Some(describe_rebase(&outcome));
+                }
+                // A rebase replays the commits under new hashes. The tree can
+                // show the new ones, but an open diff points at a commit that
+                // no longer exists, so it goes.
+                if rebased && self.panel.as_ref().is_some_and(|p| p.repo == index) {
+                    self.diff = None;
+                    if let Some(panel) = self.panel.as_mut() {
+                        *panel = Panel::loading(index);
+                    }
+                    follow_up.push(Job::Commits(index));
                 }
             }
             JobResult::Commits { index, result } => {
@@ -598,14 +614,24 @@ impl App {
                 }
             }
             JobResult::Pushed { index, outcome } => {
+                let pushed = outcome.is_success();
                 if let Some(row) = self.rows.get_mut(index) {
                     row.set_busy(Activity::Pushing, false);
                     row.marked = false;
                     row.note = Some(describe_push(&outcome));
                 }
+                // Once it is pushed there is nothing left in the tree to look
+                // at, and leaving it open would show commits that are no
+                // longer unpushed. A refused push keeps it open: that is
+                // exactly when you want to see what is in there.
+                if pushed && self.panel.as_ref().is_some_and(|p| p.repo == index) {
+                    self.panel = None;
+                    self.diff = None;
+                }
             }
         }
         self.restore_cursor(anchor);
+        follow_up
     }
 
     /// Marks a row as busy so the UI shows it and a second keypress is ignored.
@@ -1036,6 +1062,23 @@ impl App {
             }
             Key::Left | Key::Char('h') | Key::Esc => {
                 self.diff = None;
+                Action::None
+            }
+            // The repository actions reach down here too: having read the
+            // diff is exactly the moment you decide to push it, and going
+            // back up two levels first is friction.
+            Key::Char('p')
+            | Key::Char('g')
+            | Key::Char('f')
+            | Key::Char('r')
+            | Key::Char('b')
+            | Key::Char('B') => {
+                let repo = diff.repo;
+                self.repo_action(key, repo).unwrap_or(Action::None)
+            }
+            Key::Enter => {
+                let repo = diff.repo;
+                self.mode = Mode::Menu(Menu { repo, cursor: 0 });
                 Action::None
             }
             Key::Char('q') => Action::Quit,
@@ -1900,6 +1943,173 @@ mod tests {
         let default = entries.iter().find(|e| e.key == Key::Char('B')).unwrap();
         assert!(upstream.label.contains("upstream"), "{}", upstream.label);
         assert!(default.label.contains("default"), "{}", default.label);
+    }
+
+    /// Reported from use: reading a diff is exactly when you decide to push,
+    /// and `p` did nothing down there.
+    #[test]
+    fn the_repository_actions_reach_into_the_diff_view() {
+        for (key, expected) in [
+            (Key::Char('p'), "push"),
+            (Key::Char('g'), "gitui"),
+            (Key::Char('b'), "rebase"),
+        ] {
+            let mut app = app();
+            app.panel = Some(Panel {
+                repo: 0,
+                commits: Vec::new(),
+                expanded: Vec::new(),
+                cursor: 0,
+                loading: false,
+                error: None,
+            });
+            app.diff = Some(Diff {
+                repo: 0,
+                title: "x".into(),
+                path: "a.rs".into(),
+                lines: Vec::new(),
+                scroll: 0,
+                loading: false,
+                error: None,
+            });
+
+            let action = app.on_key(key);
+            assert_ne!(action, Action::None, "{expected} did nothing from the diff");
+        }
+    }
+
+    /// Reported from use: after pushing, the tree kept listing the commits
+    /// that had just gone out, so you sat looking at stale work.
+    #[test]
+    fn a_successful_push_returns_to_the_overview() {
+        let mut app = app();
+        app.panel = Some(Panel {
+            repo: 0,
+            commits: Vec::new(),
+            expanded: Vec::new(),
+            cursor: 0,
+            loading: false,
+            error: None,
+        });
+        app.diff = Some(Diff {
+            repo: 0,
+            title: "x".into(),
+            path: "a.rs".into(),
+            lines: Vec::new(),
+            scroll: 0,
+            loading: false,
+            error: None,
+        });
+
+        app.apply(JobResult::Pushed {
+            index: 0,
+            outcome: PushOutcome::Pushed { created: false },
+        });
+
+        assert!(app.panel.is_none(), "the tree stayed open");
+        assert!(app.diff.is_none(), "the diff stayed open");
+        assert_eq!(app.focus(), Focus::List);
+    }
+
+    /// A refused push is the one moment you *do* want to keep looking.
+    #[test]
+    fn a_refused_push_leaves_the_tree_open() {
+        let mut app = app();
+        app.panel = Some(Panel {
+            repo: 0,
+            commits: Vec::new(),
+            expanded: Vec::new(),
+            cursor: 0,
+            loading: false,
+            error: None,
+        });
+
+        app.apply(JobResult::Pushed {
+            index: 0,
+            outcome: PushOutcome::Refused("behind".into()),
+        });
+        assert!(app.panel.is_some(), "the tree should have stayed open");
+    }
+
+    /// A push elsewhere must not close the tree you are reading.
+    #[test]
+    fn a_push_on_another_repository_leaves_the_tree_alone() {
+        let mut app = app();
+        app.panel = Some(Panel {
+            repo: 0,
+            commits: Vec::new(),
+            expanded: Vec::new(),
+            cursor: 0,
+            loading: false,
+            error: None,
+        });
+
+        app.apply(JobResult::Pushed {
+            index: 2,
+            outcome: PushOutcome::Pushed { created: false },
+        });
+        assert!(app.panel.is_some());
+    }
+
+    /// A rebase replays the commits under new hashes, so the tree has to read
+    /// them again and an open diff points at something that is gone.
+    #[test]
+    fn a_rebase_reloads_the_tree_and_drops_the_diff() {
+        let mut app = app();
+        app.panel = Some(Panel {
+            repo: 0,
+            commits: Vec::new(),
+            expanded: Vec::new(),
+            cursor: 0,
+            loading: false,
+            error: None,
+        });
+        app.diff = Some(Diff {
+            repo: 0,
+            title: "x".into(),
+            path: "a.rs".into(),
+            lines: Vec::new(),
+            scroll: 0,
+            loading: false,
+            error: None,
+        });
+
+        let follow_up = app.apply(JobResult::Rebased {
+            index: 0,
+            outcome: RebaseOutcome::Rebased {
+                onto: "origin/main".into(),
+            },
+        });
+
+        assert!(app.diff.is_none(), "the diff pointed at a dead commit");
+        assert!(app.panel.is_some(), "the tree should still be there");
+        assert!(
+            app.panel.as_ref().unwrap().loading,
+            "it should be re-reading"
+        );
+        assert_eq!(follow_up, vec![Job::Commits(0)]);
+    }
+
+    #[test]
+    fn a_conflicted_rebase_changes_nothing_about_the_view() {
+        let mut app = app();
+        app.panel = Some(Panel {
+            repo: 0,
+            commits: Vec::new(),
+            expanded: Vec::new(),
+            cursor: 0,
+            loading: false,
+            error: None,
+        });
+
+        let follow_up = app.apply(JobResult::Rebased {
+            index: 0,
+            outcome: RebaseOutcome::Conflicted {
+                onto: "origin/main".into(),
+            },
+        });
+        assert!(!app.panel.as_ref().unwrap().loading);
+        assert!(follow_up.is_empty());
     }
 
     #[test]
