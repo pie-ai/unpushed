@@ -6,7 +6,7 @@ use std::rc::Rc;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Row as TableRow, Table, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph, Row as TableRow, Table};
 use ratatui::Frame;
 
 use crate::app::{Activity, App, Diff, Focus, Item, Level, Menu, Mode, Panel, Row, View};
@@ -572,8 +572,12 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         _ => lines.push(Line::from("")),
     }
 
+    let help = match app.mode {
+        Mode::Confirm(_) => "y push · n cancel · j/k · PgUp/PgDn · Home/End scroll",
+        _ => help(app),
+    };
     lines.push(Line::from(Span::styled(
-        help(app),
+        help,
         Style::default().fg(Color::DarkGray),
     )));
 
@@ -647,40 +651,58 @@ fn draw_menu(frame: &mut Frame, app: &App, menu: &Menu, area: Rect) {
 fn draw_confirm(frame: &mut Frame, confirm: &crate::app::Confirm, area: Rect) {
     // The list of targets is what makes `A` and `P` distinguishable, so the
     // dialog grows with it instead of truncating to a bare count.
-    let shown = confirm.targets.len().min(12);
-    let height = (shown as u16) + 6;
+    let total = confirm.targets.len();
+    let wanted = total.min(12) as u16;
     let width = 64.min(area.width.saturating_sub(4)).max(20);
-    let popup = centered(width, height.min(area.height), area);
+    let popup = centered(width, wanted + 6, area);
+    let block = Block::default().borders(Borders::ALL).title(" Push ");
+    let inner = block.inner(popup);
 
-    let mut lines = vec![
-        Line::from(Span::styled(
+    // The answer keys are the one line that must never be cut off: they get
+    // the last row, the prompt the first, and the list whatever lies between —
+    // without the blank lines when the terminal is too short for them.
+    let gap = u16::from(inner.height >= wanted + 4);
+    let window = inner.height.saturating_sub(2 + 2 * gap).min(wanted) as usize;
+    // Keep the cursor in view: show the window that contains it.
+    let first = confirm.cursor.saturating_sub(window.saturating_sub(1));
+
+    let block = if window > 0 && total > window {
+        block.title_bottom(
+            Line::from(format!(
+                " {}–{} of {total} ",
+                first + 1,
+                (first + window).min(total)
+            ))
+            .right_aligned(),
+        )
+    } else {
+        block
+    };
+
+    let mut lines = Vec::new();
+    if inner.height >= 2 {
+        lines.push(Line::from(Span::styled(
             confirm.prompt.clone(),
             Style::default().add_modifier(Modifier::BOLD),
-        )),
-        Line::from(""),
-    ];
-    for name in confirm.targets.iter().take(shown) {
-        lines.push(Line::from(format!("  {name}")));
-    }
-    if confirm.targets.len() > shown {
-        lines.push(Line::from(Span::styled(
-            format!("  … and {} more", confirm.targets.len() - shown),
-            Style::default().fg(Color::DarkGray),
         )));
+        lines.extend((0..gap).map(|_| Line::from("")));
     }
-    lines.push(Line::from(""));
+    for (position, name) in confirm.targets.iter().enumerate().skip(first).take(window) {
+        let style = if position == confirm.cursor && total > window {
+            Style::default().bg(Color::Indexed(238))
+        } else {
+            Style::default()
+        };
+        lines.push(Line::from(Span::styled(format!("  {name}"), style)));
+    }
+    lines.extend((0..gap).map(|_| Line::from("")));
     lines.push(Line::from(Span::styled(
         "  [y] push    [n] cancel",
         Style::default().fg(Color::Yellow),
     )));
 
     frame.render_widget(Clear, popup);
-    frame.render_widget(
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: true })
-            .block(Block::default().borders(Borders::ALL).title(" Push ")),
-        popup,
-    );
+    frame.render_widget(Paragraph::new(lines).block(block), popup);
 }
 
 fn centered(width: u16, height: u16, area: Rect) -> Rect {

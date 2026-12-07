@@ -41,6 +41,11 @@ While the version is below 1.0, breaking changes may land in minor releases.
 - After a rebase the commit tree re-reads the commits and the diff closes. A
   rebase replays the commits under new hashes, so both were pointing at commits
   that no longer existed.
+- The bulk push confirmation (`A`, `P`) always shows its `[y] push  [n] cancel`
+  line. With more than twelve repositories, or in a short terminal, that line
+  was pushed out of the dialog, leaving no hint how to answer. The list of
+  targets now scrolls with `j`/`k`, `PgUp`/`PgDn` and `Home`/`End` instead of
+  ending in "… and N more", and the help line names the keys.
 - The repository list scrolls with the cursor. With more repositories than
   fit on screen, moving down used to take the cursor out of view while the list
   stayed put.

@@ -140,6 +140,9 @@ pub struct Confirm {
     pub prompt: String,
     pub targets: Vec<String>,
     pub jobs: Vec<Job>,
+    /// Position within `targets`. It selects nothing — the answer covers all
+    /// of them — and exists so a list longer than the dialog can be read.
+    pub cursor: usize,
 }
 
 /// One line of the commit tree, flattened for cursor movement and drawing.
@@ -699,11 +702,27 @@ impl App {
         Action::None
     }
 
-    fn key_in_confirm(&mut self, key: Key, confirm: Confirm) -> Action {
+    fn key_in_confirm(&mut self, key: Key, mut confirm: Confirm) -> Action {
+        let last = confirm.targets.len().saturating_sub(1);
+        let moved = match key {
+            Key::Down | Key::Char('j') => Some((confirm.cursor + 1).min(last)),
+            Key::Up | Key::Char('k') => Some(confirm.cursor.saturating_sub(1)),
+            Key::PageDown => Some((confirm.cursor + LIST_PAGE as usize).min(last)),
+            Key::PageUp => Some(confirm.cursor.saturating_sub(LIST_PAGE as usize)),
+            Key::Home => Some(0),
+            Key::End => Some(last),
+            _ => None,
+        };
+        if let Some(cursor) = moved {
+            confirm.cursor = cursor;
+            self.mode = Mode::Confirm(confirm);
+            return Action::None;
+        }
+
         match key {
             // Deliberately only `y`. Enter is the main action key in the list,
             // so accepting it here would turn a habitual keypress into consent
-            // for a bulk push. `j` is "down" everywhere else.
+            // for a bulk push. `j` is "down" here as everywhere else.
             Key::Char('y') => {
                 self.begin(&confirm.jobs);
                 Action::Start(confirm.jobs)
@@ -1152,6 +1171,7 @@ impl App {
             prompt,
             targets: names,
             jobs,
+            cursor: 0,
         });
         Action::None
     }
@@ -1469,6 +1489,21 @@ mod tests {
         app.on_key(Key::PageUp);
         app.on_key(Key::PageUp);
         assert_eq!(app.cursor, 0);
+    }
+
+    #[test]
+    fn scrolling_a_bulk_confirmation_neither_answers_nor_dismisses_it() {
+        let mut app = app();
+        app.on_key(Key::Char('A'));
+        for key in [Key::Down, Key::PageDown, Key::End, Key::Up, Key::Enter] {
+            assert_eq!(app.on_key(key), Action::None);
+            assert!(matches!(app.mode, Mode::Confirm(_)), "{key:?}");
+        }
+        match &app.mode {
+            Mode::Confirm(confirm) => assert!(confirm.cursor < confirm.targets.len()),
+            other => panic!("expected Confirm, got {other:?}"),
+        }
+        assert!(matches!(app.on_key(Key::Char('y')), Action::Start(_)));
     }
 
     #[test]

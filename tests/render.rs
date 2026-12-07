@@ -175,6 +175,57 @@ fn bulk_push_confirmation_lists_its_targets() {
     assert!(out.contains("[y] push"), "{out}");
 }
 
+fn many(count: usize) -> App {
+    let names: Vec<String> = (0..count).map(|n| format!("repo-{n:02}")).collect();
+    let mut app = App::new("/src".into(), names.iter().map(|n| repo(n)).collect());
+    for (index, name) in names.iter().enumerate() {
+        app.apply(JobResult::Scanned {
+            index,
+            outcome: Box::new(ok(name, "main", 1, false)),
+        });
+    }
+    app
+}
+
+#[test]
+fn a_long_bulk_push_confirmation_keeps_its_answer_keys_and_scrolls() {
+    let mut app = many(30);
+    app.on_key(Key::Char('A'));
+
+    let out = screen(&app, 100, 30);
+    assert!(out.contains("Push 30 visible repositories?"), "{out}");
+    assert!(out.contains("[y] push    [n] cancel"), "{out}");
+    assert!(out.contains("1–12 of 30"), "{out}");
+    assert!(out.contains("y push · n cancel"), "{out}");
+
+    app.on_key(Key::End);
+    let out = screen(&app, 100, 30);
+    assert!(out.contains("19–30 of 30"), "{out}");
+    assert!(out.contains("[y] push    [n] cancel"), "{out}");
+
+    app.on_key(Key::PageUp);
+    app.on_key(Key::Up);
+    let out = screen(&app, 100, 30);
+    assert!(out.contains("8–19 of 30"), "{out}");
+    assert!(out.contains("repo-18"), "{out}");
+    app.on_key(Key::Home);
+    let out = screen(&app, 100, 30);
+    assert!(out.contains("1–12 of 30"), "{out}");
+}
+
+#[test]
+fn the_bulk_push_confirmation_fits_a_short_terminal() {
+    let mut app = many(30);
+    app.on_key(Key::Char('A'));
+    for height in [5, 8, 10, 14] {
+        let out = screen(&app, 100, height);
+        assert!(out.contains("[y] push    [n] cancel"), "{height}: {out}");
+    }
+    let out = screen(&app, 100, 10);
+    assert!(out.contains("Push 30 visible repositories?"), "{out}");
+    assert!(out.contains("1–6 of 30"), "{out}");
+}
+
 #[test]
 fn marked_rows_are_flagged_in_the_list() {
     let mut app = app();
