@@ -8,6 +8,8 @@ While the version is below 1.0, breaking changes may land in minor releases.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-07
+
 ### Added
 
 - Homebrew now works on Linux as well. The formula only had `on_macos`, so
@@ -178,7 +180,8 @@ First release.
 - Plain table output (`-T`), used automatically when stdout is not a terminal.
 - Man page and shell completions for bash, zsh and fish.
 
-[Unreleased]: https://github.com/pie-ai/unpushed/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/pie-ai/unpushed/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/pie-ai/unpushed/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/pie-ai/unpushed/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/pie-ai/unpushed/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/pie-ai/unpushed/compare/v0.2.0...v0.2.1
