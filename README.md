@@ -110,7 +110,7 @@ unpushed -T               # plain table instead of the interface
 | `-j`, `--threads N` | parallel jobs (default 8) |
 | `-R`, `--refresh SECONDS` | background refresh interval, `0` turns it off (default 5) |
 | `-t`, `--timing` | print discovery and scan duration (table only) |
-| `-V`, `--version` | print version |
+| `-V`, `--version` | print version; `--version` also prints the repository URL |
 | `-h`, `--help` | usage |
 
 Without a terminal on stdout the table is printed automatically, so the command
@@ -130,10 +130,12 @@ scanned.
 | `p` | push the selected repository |
 | `b` | rebase onto the upstream — what clears a refused push |
 | `B` | rebase onto the remote's default branch |
+| `s` | stash the uncommitted changes — what clears a refused rebase |
+| `S` | pop the stash |
 | `A` | push every **visible** repository (asks first) |
 | `P` | push every **marked** repository (asks first) |
 | `f` / `F` | fetch (selected / all visible) |
-| `r` / `R` | re-read (selected / all visible) |
+| `r` / `R` | refresh: re-read, then fetch in the background (selected / all) |
 | `/` | filter by branch or name |
 | `a` | show all repositories, not just those needing attention |
 | `q` | quit |
@@ -183,8 +185,10 @@ you reach for a key. Repositories that are already working are skipped, and the
 cursor stays on the repository you had selected even when the list reorders
 around it. `--refresh 0` turns it off.
 
-`r` and `R` re-read **every** repository, including those the current view
-hides. Pushing (`A`) stays scoped to what you can see: read everything, write
+`r` and `R` are the same thing asked for by hand, plus the remote: the local
+read is back at once and a fetch follows, so what has arrived on the remote
+shows up without a second key. `R` covers **every** repository, including those
+the current view hides. Pushing (`A`) stays scoped to what you can see: read everything, write
 only what is in front of you.
 
 ## Pushing
@@ -219,6 +223,17 @@ conflicted with and leaves the resolving to an editor.
 Interactive prompts are suppressed (`GIT_TERMINAL_PROMPT=0`,
 `ssh -o BatchMode=yes`): several pushes run at once, and a background job cannot
 answer a passphrase prompt. Authentication failures are reported on the row.
+
+## Stashing
+
+A rebase refuses over uncommitted changes, so `s` puts them on the stash and
+`S` pops them again afterwards: `s`, `b`, `S`. Only changes to tracked files
+are stashed; untracked files do not stop a rebase and stay where they are.
+
+`S` follows the same rule as the rebase — the tree changes cleanly or not at
+all. It refuses when there are uncommitted changes, and if the stash no longer
+applies cleanly the attempt is rolled back and the stash is kept, to be popped
+and resolved in gitui.
 
 ## Reading the table
 

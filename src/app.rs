@@ -7,7 +7,7 @@
 //! what a bulk push would hit — testable without a tty.
 
 use crate::commits::{Commit, DiffLine};
-use crate::git::{Onto, PushOutcome, RebaseOutcome};
+use crate::git::{Onto, PushOutcome, RebaseOutcome, StashOp, StashOutcome};
 use crate::model::{Head, Repo, ScanOutcome, Summary};
 
 /// Which repositories the list shows.
@@ -25,6 +25,7 @@ struct Busy {
     fetching: bool,
     pushing: bool,
     rebasing: bool,
+    stashing: bool,
 }
 
 /// What a row is currently busy with, as shown to the user. Derived from
@@ -36,7 +37,16 @@ pub enum Activity {
     Fetching,
     Pushing,
     Rebasing,
+    /// Stashing or popping; the row does not need to tell them apart.
+    Stashing,
 }
+
+/// What a refresh asked for by hand runs on a row, in this order.
+///
+/// The local read comes first and is back at once; the fetch follows and the
+/// row is read again when it lands. Without the fetch a refresh could never
+/// show what has arrived on the remote, which is the usual reason to ask.
+const REFRESH: [fn(usize) -> Job; 2] = [Job::Scan, Job::Fetch];
 
 /// Background work the runner should start.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +60,10 @@ pub enum Job {
     Rebase {
         index: usize,
         onto: Onto,
+    },
+    Stash {
+        index: usize,
+        op: StashOp,
     },
     /// Unpushed commits of one repository, for the panel.
     Commits(usize),
@@ -79,6 +93,10 @@ pub enum JobResult {
     Rebased {
         index: usize,
         outcome: RebaseOutcome,
+    },
+    Stashed {
+        index: usize,
+        outcome: StashOutcome,
     },
     Commits {
         index: usize,
@@ -297,6 +315,8 @@ impl Row {
     pub fn activity(&self) -> Activity {
         if self.busy.rebasing {
             Activity::Rebasing
+        } else if self.busy.stashing {
+            Activity::Stashing
         } else if self.busy.pushing {
             Activity::Pushing
         } else if self.busy.fetching {
@@ -316,6 +336,7 @@ impl Row {
             Activity::Fetching => self.busy.fetching = running,
             Activity::Pushing => self.busy.pushing = running,
             Activity::Rebasing => self.busy.rebasing = running,
+            Activity::Stashing => self.busy.stashing = running,
             Activity::Idle => self.busy = Busy::default(),
         }
     }
@@ -439,9 +460,19 @@ impl App {
                 label: "Rebase onto default branch".to_string(),
             },
             MenuEntry {
+                key: Key::Char('s'),
+                hint: "s",
+                label: "Stash uncommitted changes".to_string(),
+            },
+            MenuEntry {
+                key: Key::Char('S'),
+                hint: "S",
+                label: "Pop the stash".to_string(),
+            },
+            MenuEntry {
                 key: Key::Char('r'),
                 hint: "r",
-                label: "Re-read status".to_string(),
+                label: "Refresh (re-read, then fetch)".to_string(),
             },
             MenuEntry {
                 key: Key::Char(' '),
@@ -484,8 +515,10 @@ impl App {
     /// network-bound and merely updates rows as results arrive, so the list is
     /// usable immediately.
     pub fn startup_jobs(&mut self) -> Vec<Job> {
-        let mut jobs: Vec<Job> = (0..self.rows.len()).map(Job::Scan).collect();
-        jobs.extend((0..self.rows.len()).map(Job::Fetch));
+        let jobs: Vec<Job> = REFRESH
+            .iter()
+            .flat_map(|make| (0..self.rows.len()).map(make))
+            .collect();
         self.begin(&jobs);
         jobs
     }
@@ -594,6 +627,13 @@ impl App {
                     follow_up.push(Job::Commits(index));
                 }
             }
+            JobResult::Stashed { index, outcome } => {
+                // The commits are untouched, so an open tree or diff stays.
+                if let Some(row) = self.rows.get_mut(index) {
+                    row.set_busy(Activity::Stashing, false);
+                    row.note = Some(describe_stash(&outcome));
+                }
+            }
             JobResult::Commits { index, result } => {
                 // Only accept it if the panel still shows the repository that
                 // was asked for: the cursor may have moved on while it loaded.
@@ -649,6 +689,7 @@ impl App {
             Job::Fetch(index) => (*index, Activity::Fetching),
             Job::Push { index, .. } => (*index, Activity::Pushing),
             Job::Rebase { index, .. } => (*index, Activity::Rebasing),
+            Job::Stash { index, .. } => (*index, Activity::Stashing),
             // Reading commits or a diff is read-only and takes milliseconds.
             // Marking the row busy would flash a spinner and lock keys for no
             // reason; the panel shows its own loading state.
@@ -797,8 +838,8 @@ impl App {
                 }
                 Action::None
             }
-            Key::Char('R') => self.start_bulk(Job::Scan, "read"),
-            Key::Char('F') => self.start_bulk(Job::Fetch, "fetch"),
+            Key::Char('R') => self.start_bulk(&REFRESH, "refresh"),
+            Key::Char('F') => self.start_bulk(&[Job::Fetch], "fetch"),
             // Enter lists everything that can be done to this repository,
             // each with the key that does it.
             Key::Enter => match self.selected() {
@@ -818,7 +859,9 @@ impl App {
             | Key::Char('f')
             | Key::Char('r')
             | Key::Char('b')
-            | Key::Char('B') => match self.selected() {
+            | Key::Char('B')
+            | Key::Char('s')
+            | Key::Char('S') => match self.selected() {
                 Some(index) => self.repo_action(key, index).unwrap_or(Action::None),
                 None => self.warn("No row selected."),
             },
@@ -854,6 +897,7 @@ impl App {
             Activity::Fetching => Err(format!("{} is fetching.", row.repo.name)),
             Activity::Pushing => Err(format!("{} is pushing.", row.repo.name)),
             Activity::Rebasing => Err(format!("{} is rebasing.", row.repo.name)),
+            Activity::Stashing => Err(format!("{} is stashing.", row.repo.name)),
         }
     }
 
@@ -866,9 +910,11 @@ impl App {
             Key::Char('g') => self.open_gitui(repo),
             Key::Char('p') => self.push_row(repo),
             Key::Char('f') => self.job_on_row(repo, Job::Fetch),
-            Key::Char('r') => self.job_on_row(repo, Job::Scan),
+            Key::Char('r') => self.refresh_row(repo),
             Key::Char('b') => self.rebase_row(repo, Onto::Upstream),
             Key::Char('B') => self.rebase_row(repo, Onto::Default),
+            Key::Char('s') => self.stash_row(repo, StashOp::Push),
+            Key::Char('S') => self.stash_row(repo, StashOp::Pop),
             Key::Char(' ') => {
                 if let Some(row) = self.rows.get_mut(repo) {
                     row.marked = !row.marked;
@@ -940,6 +986,21 @@ impl App {
     fn rebase_row(&mut self, index: usize, onto: Onto) -> Action {
         match self.require_idle(index) {
             Ok(()) => self.start(vec![Job::Rebase { index, onto }]),
+            Err(reason) => self.warn(&reason),
+        }
+    }
+
+    fn stash_row(&mut self, index: usize, op: StashOp) -> Action {
+        match self.require_idle(index) {
+            Ok(()) => self.start(vec![Job::Stash { index, op }]),
+            Err(reason) => self.warn(&reason),
+        }
+    }
+
+    /// Reads the row again and fetches behind it, like the start does.
+    fn refresh_row(&mut self, index: usize) -> Action {
+        match self.require_idle(index) {
+            Ok(()) => self.start(REFRESH.iter().map(|make| make(index)).collect()),
             Err(reason) => self.warn(&reason),
         }
     }
@@ -1029,7 +1090,9 @@ impl App {
             | Key::Char('f')
             | Key::Char('r')
             | Key::Char('b')
-            | Key::Char('B') => self.repo_action(key, repo).unwrap_or(Action::None),
+            | Key::Char('B')
+            | Key::Char('s')
+            | Key::Char('S') => self.repo_action(key, repo).unwrap_or(Action::None),
             Key::Char('q') => Action::Quit,
             _ => Action::None,
         }
@@ -1112,7 +1175,9 @@ impl App {
             | Key::Char('f')
             | Key::Char('r')
             | Key::Char('b')
-            | Key::Char('B') => {
+            | Key::Char('B')
+            | Key::Char('s')
+            | Key::Char('S') => {
                 let repo = diff.repo;
                 self.repo_action(key, repo).unwrap_or(Action::None)
             }
@@ -1204,13 +1269,18 @@ impl App {
         (idle, skipped)
     }
 
-    fn start_bulk(&mut self, make: fn(usize) -> Job, what: &str) -> Action {
+    /// Starts `steps` on every free row: the first step for all of them, then
+    /// the next, so a quick step is not queued behind a slow one elsewhere.
+    fn start_bulk(&mut self, steps: &[fn(usize) -> Job], what: &str) -> Action {
         let (targets, skipped) = self.idle_rows();
         if targets.is_empty() {
             return self.warn(&format!("No rows available to {what}."));
         }
-        let jobs: Vec<Job> = targets.into_iter().map(make).collect();
-        let started = jobs.len();
+        let started = targets.len();
+        let jobs: Vec<Job> = steps
+            .iter()
+            .flat_map(|make| targets.iter().map(|&index| make(index)))
+            .collect();
         let action = self.start(jobs);
         if skipped > 0 {
             self.message = Some(Message {
@@ -1285,6 +1355,33 @@ fn describe_rebase(outcome: &RebaseOutcome) -> Message {
             text: format!("conflicts with {onto} — rolled back, resolve in gitui"),
         },
         RebaseOutcome::Failed(err) => Message {
+            level: Level::Error,
+            text: err.clone(),
+        },
+    }
+}
+
+fn describe_stash(outcome: &StashOutcome) -> Message {
+    match outcome {
+        // A stash is easy to forget, so the note names the way back.
+        StashOutcome::Stashed => Message {
+            level: Level::Info,
+            text: "stashed — S brings it back".into(),
+        },
+        StashOutcome::Popped => Message {
+            level: Level::Info,
+            text: "stash restored".into(),
+        },
+        StashOutcome::Refused(reason) => Message {
+            level: Level::Warn,
+            text: reason.clone(),
+        },
+        // As with a rebase conflict: nothing changed and nothing is lost.
+        StashOutcome::Conflicted => Message {
+            level: Level::Warn,
+            text: "stash conflicts — rolled back and kept, pop it in gitui".into(),
+        },
+        StashOutcome::Failed(err) => Message {
             level: Level::Error,
             text: err.clone(),
         },
@@ -1887,17 +1984,57 @@ mod tests {
     /// The default view hides repositories with nothing to do. If a refresh
     /// only covered what is on screen, one that has since become dirty could
     /// never come back into view.
+    ///
+    /// The fetches follow the reads: what changed on the remote is the usual
+    /// reason to ask, and the local numbers must not wait for the network.
     #[test]
-    fn refreshing_covers_rows_the_view_is_hiding() {
+    fn refreshing_reads_then_fetches_every_row_including_hidden_ones() {
         let mut app = app();
         assert_eq!(app.visible(), vec![0, 2], "row 1 is clean and hidden");
 
         match app.on_key(Key::Char('R')) {
-            Action::Start(jobs) => {
-                assert_eq!(jobs, vec![Job::Scan(0), Job::Scan(1), Job::Scan(2)]);
-            }
+            Action::Start(jobs) => assert_eq!(
+                jobs,
+                vec![
+                    Job::Scan(0),
+                    Job::Scan(1),
+                    Job::Scan(2),
+                    Job::Fetch(0),
+                    Job::Fetch(1),
+                    Job::Fetch(2),
+                ]
+            ),
             other => panic!("expected Start, got {other:?}"),
         }
+        assert_eq!(app.fetching, 3, "the header counts the fetches down");
+    }
+
+    #[test]
+    fn refreshing_one_row_reads_it_and_fetches_behind() {
+        let mut app = app();
+        assert_eq!(
+            app.on_key(Key::Char('r')),
+            Action::Start(vec![Job::Scan(0), Job::Fetch(0)])
+        );
+        assert_eq!(app.rows[0].activity(), Activity::Fetching);
+
+        // The read lands first and the row already shows fresh local numbers
+        // while the fetch is still out.
+        app.apply(JobResult::Fetched {
+            index: 0,
+            result: Ok(()),
+        });
+        assert_eq!(app.fetching, 0);
+    }
+
+    /// The count is of repositories, not of the jobs behind them.
+    #[test]
+    fn a_bulk_refresh_counts_rows_not_jobs() {
+        let mut app = app();
+        app.rows[0].set_busy(Activity::Pushing, true);
+        app.on_key(Key::Char('R'));
+        let text = &app.message.as_ref().unwrap().text;
+        assert!(text.contains("2 started, 1 busy"), "{text}");
     }
 
     /// Pushing stays scoped to what is on screen — that distinction is the
@@ -2013,6 +2150,70 @@ mod tests {
         assert!(note.text.contains("origin/feature/login"), "{}", note.text);
     }
 
+    #[test]
+    fn s_stashes_and_shift_s_pops() {
+        for (key, op) in [
+            (Key::Char('s'), StashOp::Push),
+            (Key::Char('S'), StashOp::Pop),
+        ] {
+            let mut fresh = app();
+            assert_eq!(
+                fresh.on_key(key),
+                Action::Start(vec![Job::Stash { index: 0, op }]),
+                "key {key:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stash_marks_the_row_busy_and_blocks_other_work() {
+        let mut app = app();
+        app.on_key(Key::Char('s'));
+        assert_eq!(app.rows[0].activity(), Activity::Stashing);
+        assert_eq!(app.on_key(Key::Char('b')), Action::None);
+        assert!(app.message.as_ref().unwrap().text.contains("is stashing"));
+
+        app.apply(JobResult::Stashed {
+            index: 0,
+            outcome: StashOutcome::Stashed,
+        });
+        assert_eq!(app.rows[0].activity(), Activity::Idle);
+    }
+
+    /// A stash is out of sight; the note has to say how to get it back.
+    #[test]
+    fn a_stash_is_noted_with_the_key_that_restores_it() {
+        let mut app = app();
+        app.apply(JobResult::Stashed {
+            index: 0,
+            outcome: StashOutcome::Stashed,
+        });
+        let note = app.rows[0].note.as_ref().unwrap();
+        assert_eq!(note.level, Level::Info);
+        assert!(note.text.contains('S'), "{}", note.text);
+    }
+
+    #[test]
+    fn a_conflicted_pop_is_a_warning_that_says_the_stash_is_kept() {
+        let mut app = app();
+        app.apply(JobResult::Stashed {
+            index: 0,
+            outcome: StashOutcome::Conflicted,
+        });
+        let note = app.rows[0].note.as_ref().unwrap();
+        assert_eq!(note.level, Level::Warn);
+        assert!(note.text.contains("kept"), "{}", note.text);
+        assert!(note.text.contains("gitui"), "{}", note.text);
+    }
+
+    #[test]
+    fn the_menu_offers_stash_and_pop() {
+        let app = app();
+        let entries = app.menu_entries(0);
+        assert!(entries.iter().any(|e| e.key == Key::Char('s')));
+        assert!(entries.iter().any(|e| e.key == Key::Char('S')));
+    }
+
     /// Both rebases belong in the list that teaches the keys.
     #[test]
     fn the_menu_offers_both_rebases() {
@@ -2032,6 +2233,7 @@ mod tests {
             (Key::Char('p'), "push"),
             (Key::Char('g'), "gitui"),
             (Key::Char('b'), "rebase"),
+            (Key::Char('s'), "stash"),
         ] {
             let mut app = app();
             app.panel = Some(Panel {

@@ -282,6 +282,22 @@ fn execute(job: Job, repos: &[Repo]) -> Vec<JobResult> {
             }
             results
         }
+        Job::Stash { index, op } => {
+            let outcome = match op {
+                git::StashOp::Push => git::stash(&repo.path),
+                git::StashOp::Pop => git::stash_pop(&repo.path),
+            };
+            let changed = outcome.is_success();
+            let mut results = vec![JobResult::Stashed { index, outcome }];
+            // Either way the dirty state is different now.
+            if changed {
+                results.push(JobResult::Scanned {
+                    index,
+                    outcome: Box::new(scan::scan_one(repo)),
+                });
+            }
+            results
+        }
         Job::Commits(index) => vec![JobResult::Commits {
             index,
             result: crate::commits::unpushed(&repo.path).map_err(|e| e.message().to_string()),
@@ -316,6 +332,7 @@ fn index_of(job: &Job) -> usize {
         | Job::Fetch(index)
         | Job::Push { index, .. }
         | Job::Rebase { index, .. }
+        | Job::Stash { index, .. }
         | Job::Commits(index)
         | Job::Diff { index, .. } => *index,
     }

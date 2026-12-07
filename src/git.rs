@@ -71,6 +71,105 @@ impl RebaseOutcome {
     }
 }
 
+/// Which way a stash goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StashOp {
+    /// Put the uncommitted changes away.
+    Push,
+    /// Bring the most recent stash back and drop it.
+    Pop,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StashOutcome {
+    Stashed,
+    Popped,
+    /// Refused on purpose, with the reason shown to the user.
+    Refused(String),
+    /// The stash did not apply cleanly and was rolled back; the tree is as it
+    /// was and the stash is still there.
+    Conflicted,
+    Failed(String),
+}
+
+impl StashOutcome {
+    /// Whether the working tree changed, so the row has to be read again.
+    pub fn is_success(&self) -> bool {
+        matches!(self, StashOutcome::Stashed | StashOutcome::Popped)
+    }
+}
+
+/// Puts the uncommitted changes to tracked files on the stash.
+///
+/// The point is to clear the way for a rebase, which refuses over exactly
+/// these changes. Untracked files do not stop a rebase and are left alone.
+pub fn stash(path: &Path) -> StashOutcome {
+    // `git stash push` succeeds without doing anything on a clean tree;
+    // reporting that as "stashed" would promise a stash that is not there.
+    match dirty(path) {
+        Ok(true) => {}
+        Ok(false) => return StashOutcome::Refused("nothing to stash".to_string()),
+        Err(err) => return StashOutcome::Failed(err),
+    }
+    match run(path, &["stash", "push", "--quiet"]) {
+        Ok(_) => StashOutcome::Stashed,
+        Err(err) => StashOutcome::Failed(err),
+    }
+}
+
+/// Brings the most recent stash back and drops it.
+///
+/// Holds to the same rule as the rebase: the tree is either changed cleanly
+/// or left exactly as it was found. That is only possible from a clean tree —
+/// a conflicted pop over local changes cannot be undone without touching
+/// them — so anything else is refused. On conflict the half-applied changes
+/// are rolled back; git keeps the stash in that case, so nothing is lost.
+pub fn stash_pop(path: &Path) -> StashOutcome {
+    if run(path, &["rev-parse", "--verify", "--quiet", "refs/stash"]).is_err() {
+        return StashOutcome::Refused("no stash to pop".to_string());
+    }
+    if rebase_in_progress(path) {
+        return StashOutcome::Refused("a rebase is in progress".to_string());
+    }
+    match dirty(path) {
+        Ok(false) => {}
+        Ok(true) => {
+            return StashOutcome::Refused(
+                "uncommitted changes in the way — pop the stash from gitui".to_string(),
+            )
+        }
+        Err(err) => return StashOutcome::Failed(err),
+    }
+
+    match run(path, &["stash", "pop", "--quiet"]) {
+        Ok(_) => StashOutcome::Popped,
+        Err(err) => {
+            // As with the rebase: ask for unmerged paths rather than guess
+            // from the error text. A pop that fails for another reason — an
+            // untracked file in the way, say — has not touched anything.
+            let conflicted = run(path, &["ls-files", "--unmerged"])
+                .map(|out| !out.trim().is_empty())
+                .unwrap_or(false);
+            if !conflicted {
+                return StashOutcome::Failed(err);
+            }
+            // The tree was clean before the pop, so everything that differs
+            // from HEAD now came out of the stash, which git has kept.
+            match run(path, &["reset", "--merge"]) {
+                Ok(_) => StashOutcome::Conflicted,
+                Err(_) => StashOutcome::Failed(
+                    "stash conflicted and could not be rolled back — resolve by hand".to_string(),
+                ),
+            }
+        }
+    }
+}
+
+/// Whether tracked files carry uncommitted changes, staged or not.
+fn dirty(path: &Path) -> Result<bool, String> {
+    run(path, &["status", "--porcelain", "--untracked-files=no"]).map(|out| !out.trim().is_empty())
+}
+
 /// Fetches, checks that a rebase is safe, then rebases.
 ///
 /// Refuses rather than improvises: a dirty tree, a detached HEAD or a rebase
@@ -159,9 +258,9 @@ fn ready_to_rebase(path: &Path) -> Result<(), String> {
     }
     // Rebasing over local changes would either refuse halfway or stash them
     // somewhere the user is not looking.
-    match run(path, &["status", "--porcelain", "--untracked-files=no"]) {
-        Ok(out) if out.trim().is_empty() => Ok(()),
-        Ok(_) => Err("uncommitted changes — commit or stash them first".to_string()),
+    match dirty(path) {
+        Ok(false) => Ok(()),
+        Ok(true) => Err("uncommitted changes — commit them, or press s to stash".to_string()),
         Err(err) => Err(err),
     }
 }
@@ -839,5 +938,161 @@ mod tests {
             .output()
             .unwrap();
         assert!(interpret(output).is_err());
+    }
+
+    fn status(work: &Path) -> String {
+        let out = Command::new("git")
+            .args(["status", "--porcelain"])
+            .current_dir(work)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn stash_count(work: &Path) -> usize {
+        let out = Command::new("git")
+            .args(["stash", "list"])
+            .current_dir(work)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).lines().count()
+    }
+
+    /// The reason the stash exists here: a dirty tree blocks the rebase, and
+    /// stash, rebase, pop has to work as one motion.
+    #[test]
+    fn stashing_clears_the_way_for_a_rebase_and_pop_brings_the_changes_back() {
+        let fx = Fixture::new("stash-rebase");
+        let work = fx.clone("demo");
+        let other = fx.clone("demo-other");
+        let remote = fx.0.join("demo.git");
+        fx.git(
+            &other,
+            &["remote", "set-url", "origin", remote.to_str().unwrap()],
+        );
+        fx.git(&other, &["fetch", "-q", "origin"]);
+        fx.git(&other, &["reset", "-q", "--hard", "origin/main"]);
+        fx.commit(&other, "theirs.txt");
+        fx.git(&other, &["push", "-q", "origin", "main"]);
+
+        fx.commit(&work, "mine.txt");
+        std::fs::write(work.join("README"), "work in progress\n").unwrap();
+        match rebase(&work, Onto::Upstream) {
+            RebaseOutcome::Refused(_) => {}
+            other => panic!("expected Refused, got {other:?}"),
+        }
+
+        assert_eq!(stash(&work), StashOutcome::Stashed);
+        assert_eq!(status(&work), "", "the tree is not clean after stashing");
+        match rebase(&work, Onto::Upstream) {
+            RebaseOutcome::Rebased { .. } => {}
+            other => panic!("expected Rebased, got {other:?}"),
+        }
+
+        assert_eq!(stash_pop(&work), StashOutcome::Popped);
+        assert_eq!(
+            std::fs::read_to_string(work.join("README")).unwrap(),
+            "work in progress\n"
+        );
+        assert_eq!(stash_count(&work), 0, "the popped stash was not dropped");
+    }
+
+    /// `git stash push` exits zero on a clean tree without creating anything.
+    #[test]
+    fn a_clean_tree_has_nothing_to_stash() {
+        let fx = Fixture::new("stash-clean");
+        let work = fx.clone("demo");
+        // Untracked files do not block a rebase and are not stashed.
+        std::fs::write(work.join("scratch.txt"), "x").unwrap();
+
+        match stash(&work) {
+            StashOutcome::Refused(reason) => assert!(reason.contains("nothing"), "{reason}"),
+            other => panic!("expected Refused, got {other:?}"),
+        }
+        assert_eq!(stash_count(&work), 0);
+    }
+
+    #[test]
+    fn popping_without_a_stash_is_refused() {
+        let fx = Fixture::new("stash-none");
+        let work = fx.clone("demo");
+
+        match stash_pop(&work) {
+            StashOutcome::Refused(reason) => assert!(reason.contains("no stash"), "{reason}"),
+            other => panic!("expected Refused, got {other:?}"),
+        }
+    }
+
+    /// A conflicted pop over local changes could not be rolled back without
+    /// touching them, so it is not attempted.
+    #[test]
+    fn popping_onto_a_dirty_tree_is_refused() {
+        let fx = Fixture::new("stash-dirty");
+        let work = fx.clone("demo");
+        std::fs::write(work.join("README"), "first\n").unwrap();
+        assert_eq!(stash(&work), StashOutcome::Stashed);
+        std::fs::write(work.join("README"), "second\n").unwrap();
+
+        match stash_pop(&work) {
+            StashOutcome::Refused(reason) => assert!(reason.contains("uncommitted"), "{reason}"),
+            other => panic!("expected Refused, got {other:?}"),
+        }
+        assert_eq!(
+            std::fs::read_to_string(work.join("README")).unwrap(),
+            "second\n"
+        );
+        assert_eq!(stash_count(&work), 1);
+    }
+
+    /// Same promise as the rebase: on conflict the tree is as it was found.
+    /// The stash touches two files, one of which applies cleanly — that one
+    /// must be rolled back too, and the stash must survive.
+    #[test]
+    fn a_conflicted_pop_is_rolled_back_and_keeps_the_stash() {
+        let fx = Fixture::new("stash-conflict");
+        let work = fx.clone("demo");
+        fx.commit(&work, "other.txt");
+
+        std::fs::write(work.join("README"), "stashed\n").unwrap();
+        std::fs::write(work.join("other.txt"), "stashed too\n").unwrap();
+        assert_eq!(stash(&work), StashOutcome::Stashed);
+
+        std::fs::write(work.join("README"), "committed\n").unwrap();
+        fx.git(&work, &["add", "-A"]);
+        fx.git(&work, &["commit", "-qm", "committed"]);
+        let before = fx.head(&work);
+
+        assert_eq!(stash_pop(&work), StashOutcome::Conflicted);
+
+        assert_eq!(fx.head(&work), before);
+        assert_eq!(status(&work), "", "the pop left changes behind");
+        assert_eq!(
+            std::fs::read_to_string(work.join("README")).unwrap(),
+            "committed\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(work.join("other.txt")).unwrap(),
+            "other.txt"
+        );
+        assert_eq!(stash_count(&work), 1, "the stash was lost");
+    }
+
+    /// A pop that fails without conflicting has touched nothing, and calling
+    /// it a conflict would be wrong.
+    #[test]
+    fn a_pop_blocked_by_an_untracked_file_is_a_failure_not_a_conflict() {
+        let fx = Fixture::new("stash-blocked");
+        let work = fx.clone("demo");
+        std::fs::write(work.join("new.txt"), "stashed\n").unwrap();
+        fx.git(&work, &["add", "new.txt"]);
+        assert_eq!(stash(&work), StashOutcome::Stashed);
+        std::fs::write(work.join("new.txt"), "in the way\n").unwrap();
+
+        assert!(matches!(stash_pop(&work), StashOutcome::Failed(_)));
+        assert_eq!(
+            std::fs::read_to_string(work.join("new.txt")).unwrap(),
+            "in the way\n"
+        );
+        assert_eq!(stash_count(&work), 1);
     }
 }

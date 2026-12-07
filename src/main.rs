@@ -109,6 +109,17 @@ mod tests {
         assert_eq!(parse(&[]).unwrap().threads.get(), scan::DEFAULT_THREADS);
     }
 
+    /// `-V` is what scripts parse; only the long form may grow.
+    #[test]
+    fn short_version_is_bare_and_long_version_names_the_repository() {
+        let short = parse(&["-V"]).unwrap_err().to_string();
+        assert_eq!(short, format!("unpushed {}\n", env!("CARGO_PKG_VERSION")));
+
+        let long = parse(&["--version"]).unwrap_err().to_string();
+        assert!(long.starts_with(&short), "{long}");
+        assert!(long.contains(env!("CARGO_PKG_REPOSITORY")), "{long}");
+    }
+
     #[test]
     fn accepts_a_folder_argument() {
         assert_eq!(

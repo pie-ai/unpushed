@@ -8,6 +8,23 @@ While the version is below 1.0, breaking changes may land in minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- `s` stashes the uncommitted changes of a repository and `S` pops the stash
+  again, from the list, the commit tree, the diff and the action menu. This is
+  the way past a rebase refused for a dirty tree: `s`, `b`, `S`. A pop that
+  conflicts is rolled back and the stash kept, so the tree is never left
+  half-applied.
+- `--version` prints the repository URL below the version. `-V` stays the bare
+  `unpushed <version>` line.
+
+### Changed
+
+- `r` and `R` now fetch after re-reading, as the start does. The local numbers
+  are back at once and the remote ones follow as each fetch lands, so a refresh
+  shows what has arrived on the remote. `f`/`F` still fetch on their own.
+- The rebase refusal for uncommitted changes now names `s` as the way out.
+
 ## [0.5.0] - 2026-12-07
 
 ### Added

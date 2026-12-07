@@ -14,6 +14,13 @@ use std::path::PathBuf;
 #[command(
     name = "unpushed",
     version,
+    // `-V` stays the bare version for scripts; `--version` adds where the
+    // project lives. Both come from `Cargo.toml`, so there is no second copy.
+    long_version = concat!(
+        env!("CARGO_PKG_VERSION"),
+        "\n",
+        env!("CARGO_PKG_REPOSITORY")
+    ),
     about = "Overview of unpushed commits across many git checkouts",
     long_about = "Reads every git checkout exactly one level below DIR and shows what is \
                   not pushed yet, together with local changes.\n\n\

@@ -318,6 +318,8 @@ fn each_activity_names_itself() {
         (Activity::Scanning, "reading …"),
         (Activity::Fetching, "fetching …"),
         (Activity::Pushing, "pushing …"),
+        (Activity::Rebasing, "rebasing …"),
+        (Activity::Stashing, "stashing …"),
     ] {
         let mut app = app();
         app.rows[0].set_busy(activity, true);
@@ -598,7 +600,9 @@ fn the_menu_lists_every_action_with_its_key() {
         ("g", "Open in gitui"),
         ("p", "Push"),
         ("f", "Fetch"),
-        ("r", "Re-read"),
+        ("s", "Stash"),
+        ("S", "Pop the stash"),
+        ("r", "Refresh"),
         ("Space", "Mark"),
     ] {
         let row = out
