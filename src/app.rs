@@ -220,6 +220,11 @@ impl Panel {
     }
 }
 
+/// How far PgUp/PgDn move the cursor in the lists. Fixed, because the state
+/// does not know the terminal height; small enough that no row is skipped
+/// unseen on an ordinary screen.
+const LIST_PAGE: isize = 10;
+
 /// A single file's diff, shown over the whole width.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diff {
@@ -728,6 +733,14 @@ impl App {
                 self.move_cursor(-1);
                 Action::None
             }
+            Key::PageDown => {
+                self.move_cursor(LIST_PAGE);
+                Action::None
+            }
+            Key::PageUp => {
+                self.move_cursor(-LIST_PAGE);
+                Action::None
+            }
             Key::Home => {
                 self.cursor = 0;
                 Action::None
@@ -944,6 +957,14 @@ impl App {
             }
             Key::Up | Key::Char('k') => {
                 panel.move_cursor(-1);
+                Action::None
+            }
+            Key::PageDown => {
+                panel.move_cursor(LIST_PAGE);
+                Action::None
+            }
+            Key::PageUp => {
+                panel.move_cursor(-LIST_PAGE);
                 Action::None
             }
             Key::Home => {
@@ -1425,6 +1446,29 @@ mod tests {
         app.on_key(Key::Char('x'));
         app.on_key(Key::Esc);
         assert_eq!(app.filter, "v");
+    }
+
+    #[test]
+    fn page_keys_move_the_cursor_by_a_page_and_stop_at_the_ends() {
+        let names: Vec<String> = (0..25).map(|n| format!("repo-{n:02}")).collect();
+        let mut app = App::new("/tmp".into(), names.iter().map(|n| repo(n)).collect());
+        for (index, name) in names.iter().enumerate() {
+            app.apply(JobResult::Scanned {
+                index,
+                outcome: Box::new(status(name, "main", 1, false)),
+            });
+        }
+
+        app.on_key(Key::PageDown);
+        assert_eq!(app.cursor, 10);
+        app.on_key(Key::PageDown);
+        app.on_key(Key::PageDown);
+        assert_eq!(app.cursor, 24);
+        app.on_key(Key::PageUp);
+        assert_eq!(app.cursor, 14);
+        app.on_key(Key::PageUp);
+        app.on_key(Key::PageUp);
+        assert_eq!(app.cursor, 0);
     }
 
     #[test]

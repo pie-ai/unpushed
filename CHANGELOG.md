@@ -23,6 +23,9 @@ While the version is below 1.0, breaking changes may land in minor releases.
   platform-specific code. `cargo install unpushed` is the way in on all three —
   there are no prebuilt BSD binaries.
 
+- `PgUp`/`PgDn` move the cursor ten rows at a time in the repository list and
+  the commit tree, as they already paged through the diff.
+
 ### Changed
 
 - The repository actions — `p`, `b`, `B`, `g`, `f`, `r` and `Enter` — now work
@@ -38,6 +41,9 @@ While the version is below 1.0, breaking changes may land in minor releases.
 - After a rebase the commit tree re-reads the commits and the diff closes. A
   rebase replays the commits under new hashes, so both were pointing at commits
   that no longer existed.
+- The repository list scrolls with the cursor. With more repositories than
+  fit on screen, moving down used to take the cursor out of view while the list
+  stayed put.
 
 ## [0.4.0] - 2026-10-19
 

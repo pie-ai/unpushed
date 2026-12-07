@@ -199,6 +199,36 @@ fn empty_list_explains_how_to_see_everything() {
 }
 
 #[test]
+fn the_list_scrolls_to_keep_the_cursor_in_view() {
+    let names: Vec<String> = (0..30).map(|n| format!("repo-{n:02}")).collect();
+    let mut app = App::new("/src".into(), names.iter().map(|n| repo(n)).collect());
+    for (index, name) in names.iter().enumerate() {
+        app.apply(JobResult::Scanned {
+            index,
+            outcome: Box::new(ok(name, "main", 1, false)),
+        });
+    }
+
+    // 10 lines: 2 header, 2 footer, 1 column titles, 5 rows.
+    let out = screen(&app, 100, 10);
+    assert!(out.contains("repo-00"), "{out}");
+    assert!(!out.contains("repo-05"), "{out}");
+
+    for _ in 0..12 {
+        app.on_key(Key::Down);
+    }
+    let out = screen(&app, 100, 10);
+    assert!(out.contains("repo-12"), "{out}");
+    assert!(out.contains("repo-08"), "{out}");
+    assert!(!out.contains("repo-07"), "{out}");
+    assert!(out.contains("Repo"), "{out}");
+
+    app.on_key(Key::Home);
+    let out = screen(&app, 100, 10);
+    assert!(out.contains("repo-00"), "{out}");
+}
+
+#[test]
 fn rendering_survives_a_very_small_terminal() {
     let mut app = app();
     app.on_key(Key::Char('A'));

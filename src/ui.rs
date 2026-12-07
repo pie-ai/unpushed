@@ -17,11 +17,11 @@ use crate::model::{Divergence, MainState, ScanOutcome, UpstreamState};
 fn help(app: &App) -> &'static str {
     match app.focus() {
         Focus::List => {
-            "j/k select · Enter actions · → commits · p push · b/B rebase · g gitui · \
+            "j/k · PgUp/PgDn select · Enter actions · → commits · p push · b/B rebase · g gitui · \
              Space mark · A/P push many · f/F fetch · r/R refresh · / filter · a all · q quit"
         }
         Focus::Panel => {
-            "j/k move · Space fold · → open · ← back · Enter actions · p push · \
+            "j/k · PgUp/PgDn move · Space fold · → open · ← back · Enter actions · p push · \
              b/B rebase · g gitui · f fetch · r refresh · q quit"
         }
         Focus::Diff => {
@@ -134,9 +134,16 @@ fn draw_table(frame: &mut Frame, app: &App, area: Rect) {
         return;
     }
 
+    // Keep the cursor in view without a scrollbar: show the window that
+    // contains it. One line of the area belongs to the header.
+    let height = (area.height as usize).saturating_sub(1);
+    let first = app.cursor.saturating_sub(height.saturating_sub(1));
+
     let rows: Vec<TableRow> = visible
         .iter()
         .enumerate()
+        .skip(first)
+        .take(height)
         .map(|(position, &index)| {
             render_row(&app.rows[index], position == app.cursor, app.spinner())
         })
