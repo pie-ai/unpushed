@@ -166,7 +166,9 @@ jobs:
           mkdir -p rpmcheck && cd rpmcheck
           rpm2cpio ../unpushed-${{ matrix.rpm }}.rpm | cpio -idm --quiet
           file usr/bin/unpushed | tee /tmp/rpmarch.txt
-          grep -q 'statically linked' /tmp/rpmarch.txt
+          # `file` says "static-pie linked" for x86_64 and "statically linked"
+          # for aarch64; both are static.
+          grep -Eq 'statically linked|static-pie linked' /tmp/rpmarch.txt
           case "${{ matrix.rpm }}" in
             x86_64)  grep -q 'x86-64' /tmp/rpmarch.txt ;;
             aarch64) grep -q 'ARM aarch64' /tmp/rpmarch.txt ;;
