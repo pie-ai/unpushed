@@ -115,6 +115,7 @@ Licenses as declared by each crate:
 | serde_core | 1.0.229 | MIT OR Apache-2.0 |
 | serde_derive | 1.0.229 | MIT OR Apache-2.0 |
 | serde_json | 1.0.154 | MIT OR Apache-2.0 |
+| serde_spanned | 1.1.3 | MIT OR Apache-2.0 |
 | signal-hook | 0.3.18 | Apache-2.0/MIT |
 | signal-hook-mio | 0.2.5 | MIT OR Apache-2.0 |
 | signal-hook-registry | 1.4.8 | MIT OR Apache-2.0 |
@@ -131,19 +132,24 @@ Licenses as declared by each crate:
 | thiserror-impl | 2.0.21 | MIT OR Apache-2.0 |
 | time | 0.3.55 | MIT OR Apache-2.0 |
 | time-core | 0.1.9 | MIT OR Apache-2.0 |
+| toml | 1.2.3 | MIT OR Apache-2.0 |
+| toml_datetime | 1.1.3 | MIT OR Apache-2.0 |
+| toml_parser | 1.1.7 | MIT OR Apache-2.0 |
+| toml_writer | 1.2.0 | MIT OR Apache-2.0 |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | unicode-segmentation | 1.13.3 | MIT OR Apache-2.0 |
 | unicode-truncate | 2.0.1 | MIT OR Apache-2.0 |
 | unicode-width | 0.2.2 | MIT OR Apache-2.0 |
 | utf8parse | 0.2.2 | Apache-2.0 OR MIT |
 | walkdir | 2.5.0 | Unlicense/MIT |
+| winnow | 1.0.5 | MIT |
 | yaml-rust | 0.4.5 | MIT/Apache-2.0 |
 | zmij | 1.0.23 | MIT |
 
 ## Summary
 
-- 64 crate(s): `MIT OR Apache-2.0`
-- 27 crate(s): `MIT`
+- 69 crate(s): `MIT OR Apache-2.0`
+- 28 crate(s): `MIT`
 - 5 crate(s): `Apache-2.0 OR MIT`
 - 3 crate(s): `MIT/Apache-2.0`
 - 2 crate(s): `Unlicense OR MIT`

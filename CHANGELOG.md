@@ -8,6 +8,15 @@ While the version is below 1.0, breaking changes may land in minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- `e` opens the repository in an external tool — an editor, an IDE. It lists
+  the configured tools; a digit or `Enter` starts one, and `a` adds another
+  from a small form. Tools live in `~/.config/unpushed/config.toml` (or under
+  `$XDG_CONFIG_HOME`) as `[[tool]]` blocks with `name`, `command` and an
+  optional `detach = true` for programs with a window of their own. The command
+  is a shell line run in the repository, with its path in `$UNPUSHED_REPO`.
+
 ## [0.6.0] - 2026-12-07
 
 ### Added

@@ -14,7 +14,7 @@ use clap::Parser;
 use cli::Cli;
 use unpushed::model::{Repo, Summary};
 use unpushed::table::{render, View};
-use unpushed::{discover, scan, tui};
+use unpushed::{config, discover, scan, tui};
 
 fn main() -> ExitCode {
     let args = Cli::parse();
@@ -43,8 +43,29 @@ fn main() -> ExitCode {
         return run_table(&args, repos, discovered);
     }
 
+    // Only the interface offers the external tools, so the table output is
+    // not held up by a configuration it has no use for. A file that does not
+    // parse stops the start instead of showing an empty list of tools.
+    let config_file = config::path();
+    let tools = match config_file.as_deref().map(config::load) {
+        Some(Ok(tools)) => tools,
+        Some(Err(err)) => {
+            eprintln!("unpushed: {err}");
+            return ExitCode::FAILURE;
+        }
+        None => Vec::new(),
+    };
+
     let base = args.dir.display().to_string();
-    if let Err(err) = tui::run(base, repos, args.threads.get(), args.refresh) {
+    let started = tui::run(
+        base,
+        repos,
+        args.threads.get(),
+        args.refresh,
+        tools,
+        config_file,
+    );
+    if let Err(err) = started {
         eprintln!("unpushed: {err}");
         return ExitCode::FAILURE;
     }

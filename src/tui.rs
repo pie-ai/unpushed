@@ -7,6 +7,7 @@
 
 use std::collections::VecDeque;
 use std::io;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
@@ -16,6 +17,7 @@ use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, Ke
 use ratatui::DefaultTerminal;
 
 use crate::app::{Action, App, Job, JobResult, Key};
+use crate::config::{self, Tool};
 use crate::git;
 use crate::model::Repo;
 use crate::scan;
@@ -25,9 +27,20 @@ use crate::ui;
 /// results arriving from background work appear promptly.
 const TICK: Duration = Duration::from_millis(100);
 
-pub fn run(base: String, repos: Vec<Repo>, threads: usize, refresh_secs: u64) -> io::Result<()> {
+/// `tools` are the external programs offered on `e`, and `config_file` is
+/// where a tool added from the interface is written.
+pub fn run(
+    base: String,
+    repos: Vec<Repo>,
+    threads: usize,
+    refresh_secs: u64,
+    tools: Vec<Tool>,
+    config_file: Option<PathBuf>,
+) -> io::Result<()> {
     let repos = Arc::new(repos);
     let mut app = App::new(base, (*repos).clone());
+    app.tools = tools;
+    app.config_file = config_file;
 
     let (results_tx, results_rx) = channel::<JobResult>();
     let pool = Pool::new(threads, Arc::clone(&repos), results_tx);
@@ -115,17 +128,7 @@ fn event_loop(
                     continue;
                 };
 
-                // Full handover: leave the alternate screen and raw mode so
-                // gitui owns the terminal, then take it back and redraw.
-                ratatui::restore();
-                let result = git::gitui(&repo.path);
-                // try_init rather than init: a failure to take the terminal
-                // back travels up to the caller, which restores and reports it,
-                // instead of panicking out of the middle of the loop.
-                *terminal = ratatui::try_init()?;
-                terminal.clear()?;
-
-                match result {
+                match hand_over(terminal, || git::gitui(&repo.path))? {
                     Ok(()) => pool.submit(Job::Scan(index)),
                     Err(err) => {
                         let _ = app.apply(JobResult::Fetched {
@@ -135,8 +138,55 @@ fn event_loop(
                     }
                 }
             }
+            Action::RunTool { repo: index, tool } => {
+                let (Some(repo), Some(spec)) = (repos.get(index), app.tools.get(tool).cloned())
+                else {
+                    continue;
+                };
+
+                if spec.detach {
+                    match git::run_tool(&repo.path, &spec.command, true) {
+                        Ok(()) => app.tool_started(index, tool),
+                        Err(err) => app.tool_failed(tool, &err),
+                    }
+                } else {
+                    let result =
+                        hand_over(terminal, || git::run_tool(&repo.path, &spec.command, false))?;
+                    if let Err(err) = result {
+                        app.tool_failed(tool, &err);
+                    }
+                    // It had the repository to itself for a while; whatever
+                    // it reported, the row is read again.
+                    pool.submit(Job::Scan(index));
+                }
+            }
+            Action::SaveTool { repo, tool } => {
+                let written = match &app.config_file {
+                    Some(path) => config::append(path, &tool),
+                    None => Err("no home directory to keep a configuration in".to_string()),
+                };
+                match written {
+                    Ok(()) => app.tool_saved(repo, tool),
+                    Err(err) => app.tool_not_saved(repo, tool, &err),
+                }
+            }
         }
     }
+}
+
+/// Lends the terminal to another program for as long as `run` takes.
+///
+/// A full handover: leave the alternate screen and raw mode so the program
+/// owns the terminal, then take it back and redraw.
+fn hand_over<T>(terminal: &mut DefaultTerminal, run: impl FnOnce() -> T) -> io::Result<T> {
+    ratatui::restore();
+    let result = run();
+    // try_init rather than init: a failure to take the terminal back travels
+    // up to the caller, which restores and reports it, instead of panicking
+    // out of the middle of the loop.
+    *terminal = ratatui::try_init()?;
+    terminal.clear()?;
+    Ok(result)
 }
 
 fn is_interrupt(key: &KeyEvent) -> bool {
@@ -158,6 +208,7 @@ fn translate(key: KeyEvent) -> Key {
         KeyCode::Enter => Key::Enter,
         KeyCode::Esc => Key::Esc,
         KeyCode::Backspace => Key::Backspace,
+        KeyCode::Tab => Key::Tab,
         _ => Key::Other,
     }
 }
@@ -355,7 +406,8 @@ mod tests {
         assert_eq!(translate(key(KeyCode::Right)), Key::Right);
         assert_eq!(translate(key(KeyCode::Left)), Key::Left);
         assert_eq!(translate(key(KeyCode::PageDown)), Key::PageDown);
-        assert_eq!(translate(key(KeyCode::Tab)), Key::Other);
+        assert_eq!(translate(key(KeyCode::Tab)), Key::Tab);
+        assert_eq!(translate(key(KeyCode::Insert)), Key::Other);
     }
 
     #[test]

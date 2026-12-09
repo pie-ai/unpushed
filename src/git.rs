@@ -12,7 +12,8 @@
 //! reports an error instead of hanging forever on an invisible prompt.
 
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, ExitStatus, Output, Stdio};
+use std::time::{Duration, Instant};
 
 /// Why a push did not happen, or what it did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -386,6 +387,72 @@ pub fn gitui(path: &Path) -> Result<(), String> {
     // that, since it had the terminal and already told the user.
     let _ = status;
     Ok(())
+}
+
+/// How long a detached tool is watched for failing straight away.
+const DETACH_GRACE: Duration = Duration::from_millis(250);
+
+/// Starts an external tool for the repository.
+///
+/// The command is a shell command line, so arguments, quoting and `~` mean
+/// what they mean at a prompt. It runs in the repository, which is also in
+/// `UNPUSHED_REPO` for commands that want it spelled out.
+///
+/// Attached, this hands over the terminal exactly as [`gitui`] does and waits.
+/// Detached, the tool gets no terminal and its own process group, and the
+/// call returns while it runs — after a short look at whether it failed on
+/// the spot, since "command not found" would otherwise go nowhere.
+pub fn run_tool(path: &Path, command: &str, detach: bool) -> Result<(), String> {
+    let mut cmd = Command::new("sh");
+    cmd.arg("-c")
+        .arg(command)
+        .current_dir(path)
+        .env("UNPUSHED_REPO", path);
+    let cannot_start = |err: std::io::Error| format!("could not start: {err}");
+
+    if !detach {
+        return tool_exit(cmd.status().map_err(cannot_start)?);
+    }
+
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // Out of the terminal's foreground group, so that keys and signals meant
+    // for the interface do not reach a program that lives beside it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let mut child = cmd.spawn().map_err(cannot_start)?;
+
+    let deadline = Instant::now() + DETACH_GRACE;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return tool_exit(status),
+            Ok(None) if Instant::now() >= deadline => break,
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    // Still running, as a program with a window should be. Someone has to
+    // wait for it or it stays behind as a zombie until this process ends.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+fn tool_exit(status: ExitStatus) -> Result<(), String> {
+    match status.code() {
+        Some(0) => Ok(()),
+        // What the shell answers when it cannot run the command at all. The
+        // shell's own message went to a screen that is redrawn right after.
+        Some(127) => Err("command not found".to_string()),
+        Some(126) => Err("command cannot be executed".to_string()),
+        Some(code) => Err(format!("exited with status {code}")),
+        None => Err("ended by a signal".to_string()),
+    }
 }
 
 fn run(path: &Path, args: &[&str]) -> Result<String, String> {
@@ -947,6 +1014,52 @@ mod tests {
             .output()
             .unwrap();
         String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// The two things a tool is promised: it starts in the repository, and
+    /// the repository's path is in its environment.
+    #[test]
+    fn a_tool_runs_in_the_repository_and_is_told_its_path() {
+        let fx = Fixture::new("tool-cwd");
+        let work = fx.clone("work");
+
+        run_tool(&work, "printf '%s' \"$UNPUSHED_REPO\" > seen.txt", false).unwrap();
+
+        let seen = std::fs::read_to_string(work.join("seen.txt")).unwrap();
+        assert_eq!(Path::new(&seen), work);
+    }
+
+    #[test]
+    fn a_detached_tool_is_not_waited_for() {
+        let fx = Fixture::new("tool-detached");
+        let work = fx.clone("work");
+
+        let started = Instant::now();
+        run_tool(&work, "sleep 3; touch late.txt", true).unwrap();
+
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "waited for a detached tool"
+        );
+        assert!(!work.join("late.txt").exists());
+    }
+
+    /// The shell's own "not found" goes to a screen that is redrawn at once
+    /// — or, detached, nowhere — so it has to come back as an error.
+    #[test]
+    fn a_tool_that_cannot_run_is_reported_either_way() {
+        let fx = Fixture::new("tool-missing");
+        let work = fx.clone("work");
+
+        for detach in [false, true] {
+            let err = run_tool(&work, "definitely-not-a-program-x9 . 2>/dev/null", detach)
+                .expect_err("a missing program passed for started");
+            assert!(err.contains("not found"), "detach={detach}: {err}");
+        }
+        assert_eq!(
+            run_tool(&work, "exit 3", false),
+            Err("exited with status 3".to_string())
+        );
     }
 
     fn stash_count(work: &Path) -> usize {

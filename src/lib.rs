@@ -12,6 +12,7 @@
 //! - [`discover`] — finding checkouts exactly one level below a directory.
 //! - [`scan`] — reading local status in parallel, without touching the network.
 //! - [`commits`] — unpushed commits and their diffs, loaded on demand.
+//! - [`config`] — the user's configuration file: the external tools on `e`.
 //! - [`git`] — fetch and push, run as `git` subprocesses.
 //! - [`app`] — application state and key handling, free of terminal code.
 //! - [`highlight`] — syntax colouring for the diff view.
@@ -22,6 +23,7 @@
 
 pub mod app;
 pub mod commits;
+pub mod config;
 pub mod discover;
 pub mod git;
 pub mod highlight;

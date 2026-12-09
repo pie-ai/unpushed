@@ -6,7 +6,10 @@
 //! work, which keeps the interesting rules — what is visible, what a key does,
 //! what a bulk push would hit — testable without a tty.
 
+use std::path::PathBuf;
+
 use crate::commits::{Commit, DiffLine};
+use crate::config::{self, Tool};
 use crate::git::{Onto, PushOutcome, RebaseOutcome, StashOp, StashOutcome};
 use crate::model::{Head, Repo, ScanOutcome, Summary};
 
@@ -116,6 +119,18 @@ pub enum Action {
     Start(Vec<Job>),
     /// Hand the terminal to gitui for this repository.
     OpenGitui(usize),
+    /// Start an external tool, by its index in [`App::tools`], for this
+    /// repository.
+    RunTool {
+        repo: usize,
+        tool: usize,
+    },
+    /// Write a new tool to the configuration file. The runner answers with
+    /// [`App::tool_saved`] or [`App::tool_not_saved`].
+    SaveTool {
+        repo: usize,
+        tool: Tool,
+    },
 }
 
 /// Modal state. Only one of these can be active at a time.
@@ -132,6 +147,54 @@ pub enum Mode {
         previous: String,
     },
     Confirm(Confirm),
+    /// The external tools, to start one for a repository. Opened with `e`.
+    Tools(ToolPicker),
+    /// Typing in a new tool.
+    AddTool(ToolDraft),
+}
+
+/// The list of external tools for one repository. The line after the last
+/// tool adds a new one, so the cursor runs to `tools.len()` inclusive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolPicker {
+    pub repo: usize,
+    pub cursor: usize,
+}
+
+/// Which part of the new tool the keys go to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolField {
+    Name,
+    Command,
+    /// Where it runs: in this terminal, or on its own beside it.
+    Detach,
+}
+
+impl ToolField {
+    fn next(self) -> ToolField {
+        match self {
+            ToolField::Name => ToolField::Command,
+            ToolField::Command | ToolField::Detach => ToolField::Detach,
+        }
+    }
+
+    fn previous(self) -> ToolField {
+        match self {
+            ToolField::Name | ToolField::Command => ToolField::Name,
+            ToolField::Detach => ToolField::Command,
+        }
+    }
+}
+
+/// A tool being typed in. Keeps the repository so that leaving the dialog
+/// returns to the picker it was opened from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolDraft {
+    pub repo: usize,
+    pub name: String,
+    pub command: String,
+    pub detach: bool,
+    pub field: ToolField,
 }
 
 /// The action list for one repository.
@@ -383,6 +446,11 @@ pub struct App {
     pub panel: Option<Panel>,
     /// A file's diff, on top of the panel.
     pub diff: Option<Diff>,
+    /// External programs offered on `e`, in the order of the config file.
+    pub tools: Vec<Tool>,
+    /// Where a new tool is written, shown in the dialog. `None` when there is
+    /// no home directory to keep a configuration in.
+    pub config_file: Option<PathBuf>,
 }
 
 /// Frames for the busy indicator. Ten of them at the 100 ms tick make one
@@ -404,6 +472,8 @@ impl App {
             tick: 0,
             panel: None,
             diff: None,
+            tools: Vec::new(),
+            config_file: None,
         }
     }
 
@@ -434,6 +504,11 @@ impl App {
                 key: Key::Char('g'),
                 hint: "g",
                 label: "Open in gitui".to_string(),
+            },
+            MenuEntry {
+                key: Key::Char('e'),
+                hint: "e",
+                label: "Open in an external tool …".to_string(),
             },
             MenuEntry {
                 key: Key::Char('p'),
@@ -706,6 +781,8 @@ impl App {
             Mode::Filter { draft, previous } => self.key_in_filter(key, draft, previous),
             Mode::Confirm(confirm) => self.key_in_confirm(key, confirm),
             Mode::Menu(menu) => self.key_in_menu(key, menu),
+            Mode::Tools(picker) => self.key_in_tools(key, picker),
+            Mode::AddTool(draft) => self.key_in_add_tool(key, draft),
             Mode::Normal => match self.focus() {
                 Focus::Diff => self.key_in_diff(key),
                 Focus::Panel => self.key_in_panel(key),
@@ -855,6 +932,7 @@ impl App {
             Key::Right
             | Key::Char('l')
             | Key::Char('g')
+            | Key::Char('e')
             | Key::Char('p')
             | Key::Char('f')
             | Key::Char('r')
@@ -908,6 +986,7 @@ impl App {
         Some(match key {
             Key::Right | Key::Char('l') => self.open_panel(repo),
             Key::Char('g') => self.open_gitui(repo),
+            Key::Char('e') => self.open_tools(repo),
             Key::Char('p') => self.push_row(repo),
             Key::Char('f') => self.job_on_row(repo, Job::Fetch),
             Key::Char('r') => self.refresh_row(repo),
@@ -967,6 +1046,183 @@ impl App {
                 }
             },
         }
+    }
+
+    fn open_tools(&mut self, repo: usize) -> Action {
+        match self.require_idle(repo) {
+            Ok(()) => {
+                self.mode = Mode::Tools(ToolPicker { repo, cursor: 0 });
+                Action::None
+            }
+            Err(reason) => self.warn(&reason),
+        }
+    }
+
+    fn key_in_tools(&mut self, key: Key, picker: ToolPicker) -> Action {
+        // The line after the tools adds one.
+        let add = self.tools.len();
+        let repo = picker.repo;
+
+        match key {
+            Key::Esc | Key::Char('q') | Key::Left => Action::None,
+            Key::Down | Key::Char('j') => {
+                self.mode = Mode::Tools(ToolPicker {
+                    cursor: (picker.cursor + 1).min(add),
+                    ..picker
+                });
+                Action::None
+            }
+            Key::Up | Key::Char('k') => {
+                self.mode = Mode::Tools(ToolPicker {
+                    cursor: picker.cursor.saturating_sub(1),
+                    ..picker
+                });
+                Action::None
+            }
+            Key::Char('a') => self.add_tool(repo),
+            Key::Enter if picker.cursor >= add => self.add_tool(repo),
+            Key::Enter => self.run_tool(repo, picker.cursor),
+            // The digit shown in front of a tool starts it straight away.
+            Key::Char(digit @ '1'..='9') if (digit as usize - '1' as usize) < add => {
+                self.run_tool(repo, digit as usize - '1' as usize)
+            }
+            // Anything else leaves the list open rather than doing something
+            // unexpected.
+            _ => {
+                self.mode = Mode::Tools(picker);
+                Action::None
+            }
+        }
+    }
+
+    /// The picker was opened on an idle row, but a job may have started on it
+    /// since — a bulk push, say — so the check is made again here.
+    fn run_tool(&mut self, repo: usize, tool: usize) -> Action {
+        match self.require_idle(repo) {
+            Ok(()) => Action::RunTool { repo, tool },
+            Err(reason) => self.warn(&reason),
+        }
+    }
+
+    fn add_tool(&mut self, repo: usize) -> Action {
+        self.mode = Mode::AddTool(ToolDraft {
+            repo,
+            name: String::new(),
+            command: String::new(),
+            detach: false,
+            field: ToolField::Name,
+        });
+        Action::None
+    }
+
+    fn key_in_add_tool(&mut self, key: Key, mut draft: ToolDraft) -> Action {
+        match (key, draft.field) {
+            // Back to the list it came from, on the line that adds.
+            (Key::Esc, _) => {
+                self.mode = Mode::Tools(ToolPicker {
+                    repo: draft.repo,
+                    cursor: self.tools.len(),
+                });
+                return Action::None;
+            }
+            (Key::Enter, ToolField::Detach) => return self.save_tool(draft),
+            (Key::Enter | Key::Tab | Key::Down, field) => draft.field = field.next(),
+            (Key::Up, field) => draft.field = field.previous(),
+            // Every character belongs to the text, `j`, `q` and the space
+            // included — which is why the fields are left with Tab and the
+            // arrows only.
+            (Key::Char(c), ToolField::Name) => draft.name.push(c),
+            (Key::Char(c), ToolField::Command) => draft.command.push(c),
+            (Key::Backspace, ToolField::Name) => {
+                draft.name.pop();
+            }
+            (Key::Backspace, ToolField::Command) => {
+                draft.command.pop();
+            }
+            (Key::Char(' ') | Key::Left | Key::Right, ToolField::Detach) => {
+                draft.detach = !draft.detach
+            }
+            _ => {}
+        }
+        self.mode = Mode::AddTool(draft);
+        Action::None
+    }
+
+    fn save_tool(&mut self, mut draft: ToolDraft) -> Action {
+        let tool = Tool {
+            name: draft.name.trim().to_string(),
+            command: draft.command.trim().to_string(),
+            detach: draft.detach,
+        };
+        match config::check(&tool) {
+            Ok(()) => Action::SaveTool {
+                repo: draft.repo,
+                tool,
+            },
+            Err(reason) => {
+                // Put the cursor where the gap is.
+                draft.field = if tool.name.is_empty() {
+                    ToolField::Name
+                } else {
+                    ToolField::Command
+                };
+                self.mode = Mode::AddTool(draft);
+                self.warn(&format!("Not saved: {reason}."))
+            }
+        }
+    }
+
+    /// The tool is in the configuration file: offer it, selected, in the list
+    /// it was added from.
+    pub fn tool_saved(&mut self, repo: usize, tool: Tool) {
+        self.message = Some(Message {
+            level: Level::Info,
+            text: format!("Added {}.", tool.name),
+        });
+        self.tools.push(tool);
+        self.mode = Mode::Tools(ToolPicker {
+            repo,
+            cursor: self.tools.len() - 1,
+        });
+    }
+
+    /// Writing failed. The dialog comes back with what was typed, so a full
+    /// disk or a broken file does not cost the input as well.
+    pub fn tool_not_saved(&mut self, repo: usize, tool: Tool, reason: &str) {
+        self.mode = Mode::AddTool(ToolDraft {
+            repo,
+            name: tool.name,
+            command: tool.command,
+            detach: tool.detach,
+            field: ToolField::Detach,
+        });
+        self.message = Some(Message {
+            level: Level::Error,
+            text: format!("Not saved: {reason}"),
+        });
+    }
+
+    /// A detached tool is on its way. Said out loud because nothing on screen
+    /// changes when a window opens somewhere else.
+    pub fn tool_started(&mut self, repo: usize, tool: usize) {
+        let (Some(tool), Some(row)) = (self.tools.get(tool), self.rows.get(repo)) else {
+            return;
+        };
+        self.message = Some(Message {
+            level: Level::Info,
+            text: format!("Started {} for {}.", tool.name, row.repo.name),
+        });
+    }
+
+    pub fn tool_failed(&mut self, tool: usize, reason: &str) {
+        let name = self
+            .tools
+            .get(tool)
+            .map_or("tool", |tool| tool.name.as_str());
+        self.message = Some(Message {
+            level: Level::Error,
+            text: format!("{name}: {reason}"),
+        });
     }
 
     fn open_gitui(&mut self, index: usize) -> Action {
@@ -1087,6 +1343,7 @@ impl App {
             }
             Key::Char('p')
             | Key::Char('g')
+            | Key::Char('e')
             | Key::Char('f')
             | Key::Char('r')
             | Key::Char('b')
@@ -1172,6 +1429,7 @@ impl App {
             // back up two levels first is friction.
             Key::Char('p')
             | Key::Char('g')
+            | Key::Char('e')
             | Key::Char('f')
             | Key::Char('r')
             | Key::Char('b')
@@ -1429,6 +1687,7 @@ pub enum Key {
     Enter,
     Esc,
     Backspace,
+    Tab,
     Other,
 }
 
@@ -2391,6 +2650,296 @@ mod tests {
         });
         assert!(!app.panel.as_ref().unwrap().loading);
         assert!(follow_up.is_empty());
+    }
+
+    fn tool(name: &str, command: &str, detach: bool) -> Tool {
+        Tool {
+            name: name.into(),
+            command: command.into(),
+            detach,
+        }
+    }
+
+    fn app_with_tools() -> App {
+        let mut app = app();
+        app.tools = vec![
+            tool("Helix", "hx .", false),
+            tool("Some IDE", "ide .", true),
+        ];
+        app
+    }
+
+    fn type_text(app: &mut App, text: &str) {
+        for c in text.chars() {
+            assert_eq!(app.on_key(Key::Char(c)), Action::None);
+        }
+    }
+
+    fn draft(app: &App) -> &ToolDraft {
+        match &app.mode {
+            Mode::AddTool(draft) => draft,
+            other => panic!("expected the add-tool dialog, got {other:?}"),
+        }
+    }
+
+    /// Always the list, even with a single tool: `e` must mean the same thing
+    /// whatever the configuration holds.
+    #[test]
+    fn e_opens_the_tool_list_for_the_selected_repository() {
+        for tools in [Vec::new(), vec![tool("Helix", "hx .", false)]] {
+            let mut app = app();
+            app.tools = tools;
+            app.on_key(Key::Down);
+            assert_eq!(app.on_key(Key::Char('e')), Action::None);
+            assert_eq!(app.mode, Mode::Tools(ToolPicker { repo: 2, cursor: 0 }));
+        }
+    }
+
+    /// The panel and the diff belong to a repository of their own; the list
+    /// cursor may have moved on underneath them.
+    #[test]
+    fn e_reaches_the_tools_from_the_panel_the_diff_and_the_menu() {
+        let panel = || Panel {
+            repo: 2,
+            commits: Vec::new(),
+            expanded: Vec::new(),
+            cursor: 0,
+            loading: false,
+            error: None,
+        };
+
+        let mut from_panel = app_with_tools();
+        from_panel.panel = Some(panel());
+        from_panel.on_key(Key::Char('e'));
+        assert_eq!(
+            from_panel.mode,
+            Mode::Tools(ToolPicker { repo: 2, cursor: 0 })
+        );
+
+        let mut from_diff = app_with_tools();
+        from_diff.panel = Some(panel());
+        from_diff.diff = Some(Diff {
+            repo: 2,
+            title: "x".into(),
+            path: "a.rs".into(),
+            lines: Vec::new(),
+            scroll: 0,
+            loading: false,
+            error: None,
+        });
+        from_diff.on_key(Key::Char('e'));
+        assert_eq!(
+            from_diff.mode,
+            Mode::Tools(ToolPicker { repo: 2, cursor: 0 })
+        );
+
+        let mut from_menu = app_with_tools();
+        from_menu.on_key(Key::Enter);
+        assert!(from_menu
+            .menu_entries(0)
+            .iter()
+            .any(|entry| entry.key == Key::Char('e')));
+        from_menu.on_key(Key::Char('e'));
+        assert_eq!(
+            from_menu.mode,
+            Mode::Tools(ToolPicker { repo: 0, cursor: 0 })
+        );
+    }
+
+    #[test]
+    fn e_on_a_busy_row_is_refused() {
+        let mut app = app_with_tools();
+        app.rows[0].set_busy(Activity::Pushing, true);
+        assert_eq!(app.on_key(Key::Char('e')), Action::None);
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(app.message.as_ref().unwrap().text.contains("is pushing"));
+    }
+
+    #[test]
+    fn a_digit_or_enter_starts_the_tool() {
+        let mut app = app_with_tools();
+        app.on_key(Key::Char('e'));
+        assert_eq!(
+            app.on_key(Key::Char('2')),
+            Action::RunTool { repo: 0, tool: 1 }
+        );
+        assert_eq!(app.mode, Mode::Normal, "the list closes behind the start");
+
+        app.on_key(Key::Char('e'));
+        assert_eq!(app.on_key(Key::Enter), Action::RunTool { repo: 0, tool: 0 });
+
+        app.on_key(Key::Char('e'));
+        app.on_key(Key::Char('j'));
+        assert_eq!(app.on_key(Key::Enter), Action::RunTool { repo: 0, tool: 1 });
+    }
+
+    /// A digit without a tool behind it, or any stray key, must not close the
+    /// list or start something else.
+    #[test]
+    fn keys_without_a_meaning_leave_the_tool_list_open() {
+        let mut app = app_with_tools();
+        app.on_key(Key::Char('e'));
+        for key in [Key::Char('3'), Key::Char('9'), Key::Char('p'), Key::Other] {
+            assert_eq!(app.on_key(key), Action::None, "{key:?}");
+            assert!(
+                matches!(app.mode, Mode::Tools(_)),
+                "{key:?} closed the list"
+            );
+        }
+        assert_eq!(app.on_key(Key::Esc), Action::None);
+        assert_eq!(app.mode, Mode::Normal);
+    }
+
+    /// The row was idle when the list opened; a job may have started since.
+    #[test]
+    fn a_tool_is_not_started_on_a_row_that_became_busy() {
+        let mut app = app_with_tools();
+        app.on_key(Key::Char('e'));
+        app.rows[0].set_busy(Activity::Rebasing, true);
+        assert_eq!(app.on_key(Key::Char('1')), Action::None);
+        assert!(app.message.as_ref().unwrap().text.contains("is rebasing"));
+    }
+
+    #[test]
+    fn the_cursor_stops_on_the_line_that_adds_a_tool() {
+        let mut app = app_with_tools();
+        app.on_key(Key::Char('e'));
+        for _ in 0..5 {
+            app.on_key(Key::Down);
+        }
+        assert_eq!(app.mode, Mode::Tools(ToolPicker { repo: 0, cursor: 2 }));
+        assert_eq!(app.on_key(Key::Enter), Action::None);
+        assert_eq!(draft(&app).field, ToolField::Name);
+    }
+
+    /// With nothing configured the only line is the one that adds.
+    #[test]
+    fn enter_in_an_empty_tool_list_opens_the_dialog() {
+        let mut app = app();
+        app.on_key(Key::Char('e'));
+        assert_eq!(app.on_key(Key::Enter), Action::None);
+        assert!(matches!(app.mode, Mode::AddTool(_)));
+    }
+
+    /// Every character is text here — `q`, `j`, `a` and the space would each
+    /// do something else in the list.
+    #[test]
+    fn a_tool_is_typed_in_and_handed_over_for_saving() {
+        let mut app = app();
+        app.on_key(Key::Down);
+        app.on_key(Key::Char('e'));
+        app.on_key(Key::Char('a'));
+
+        type_text(&mut app, "  quaj editor ");
+        app.on_key(Key::Tab);
+        type_text(&mut app, "edit -x  .X");
+        app.on_key(Key::Backspace);
+        assert_eq!(draft(&app).name, "  quaj editor ");
+        assert_eq!(draft(&app).command, "edit -x  .");
+
+        app.on_key(Key::Enter);
+        assert_eq!(draft(&app).field, ToolField::Detach);
+        app.on_key(Key::Char(' '));
+        assert!(draft(&app).detach);
+
+        assert_eq!(
+            app.on_key(Key::Enter),
+            Action::SaveTool {
+                repo: 2,
+                tool: tool("quaj editor", "edit -x  .", true),
+            }
+        );
+    }
+
+    #[test]
+    fn the_fields_are_walked_with_the_arrows_and_stop_at_either_end() {
+        let mut app = app();
+        app.on_key(Key::Char('e'));
+        app.on_key(Key::Char('a'));
+
+        app.on_key(Key::Up);
+        assert_eq!(draft(&app).field, ToolField::Name);
+        app.on_key(Key::Down);
+        app.on_key(Key::Down);
+        app.on_key(Key::Down);
+        assert_eq!(draft(&app).field, ToolField::Detach);
+        // On the choice a letter is not text and changes nothing.
+        app.on_key(Key::Char('x'));
+        app.on_key(Key::Right);
+        app.on_key(Key::Left);
+        assert!(!draft(&app).detach);
+        assert_eq!(draft(&app).name, "");
+        app.on_key(Key::Up);
+        assert_eq!(draft(&app).field, ToolField::Command);
+    }
+
+    #[test]
+    fn an_incomplete_tool_is_not_saved_and_the_cursor_goes_to_the_gap() {
+        let mut app = app();
+        app.on_key(Key::Char('e'));
+        app.on_key(Key::Char('a'));
+        type_text(&mut app, "Helix");
+        app.on_key(Key::Tab);
+        type_text(&mut app, "   ");
+        app.on_key(Key::Tab);
+
+        assert_eq!(app.on_key(Key::Enter), Action::None);
+        assert_eq!(draft(&app).field, ToolField::Command);
+        assert_eq!(draft(&app).name, "Helix", "what was typed is kept");
+        assert!(app.message.as_ref().unwrap().text.contains("Not saved"));
+    }
+
+    #[test]
+    fn esc_in_the_dialog_returns_to_the_list_it_came_from() {
+        let mut app = app_with_tools();
+        app.on_key(Key::Down);
+        app.on_key(Key::Char('e'));
+        app.on_key(Key::Char('a'));
+        type_text(&mut app, "half");
+        assert_eq!(app.on_key(Key::Esc), Action::None);
+        assert_eq!(app.mode, Mode::Tools(ToolPicker { repo: 2, cursor: 2 }));
+        assert_eq!(app.tools.len(), 2, "nothing was added");
+    }
+
+    #[test]
+    fn a_saved_tool_is_offered_at_once_and_selected() {
+        let mut app = app_with_tools();
+        app.tool_saved(2, tool("Third", "third .", false));
+        assert_eq!(app.tools.len(), 3);
+        assert_eq!(app.mode, Mode::Tools(ToolPicker { repo: 2, cursor: 2 }));
+        assert_eq!(app.on_key(Key::Enter), Action::RunTool { repo: 2, tool: 2 });
+    }
+
+    /// A full disk or a broken file must not cost the input as well.
+    #[test]
+    fn a_failed_save_brings_the_dialog_back_with_what_was_typed() {
+        let mut app = app_with_tools();
+        app.tool_not_saved(1, tool("Third", "third .", true), "disk full");
+        assert_eq!(app.tools.len(), 2);
+        let draft = draft(&app);
+        assert_eq!(
+            (draft.repo, draft.name.as_str(), draft.command.as_str()),
+            (1, "Third", "third .")
+        );
+        assert!(draft.detach);
+        let message = app.message.as_ref().unwrap();
+        assert_eq!(message.level, Level::Error);
+        assert!(message.text.contains("disk full"));
+    }
+
+    #[test]
+    fn a_tool_that_fails_or_starts_detached_is_reported_by_name() {
+        let mut app = app_with_tools();
+        app.tool_failed(0, "command not found");
+        let failed = app.message.clone().unwrap();
+        assert_eq!(failed.level, Level::Error);
+        assert_eq!(failed.text, "Helix: command not found");
+
+        app.tool_started(2, 1);
+        assert_eq!(
+            app.message.as_ref().unwrap().text,
+            "Started Some IDE for api-gateway."
+        );
     }
 
     #[test]

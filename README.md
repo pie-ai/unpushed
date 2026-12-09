@@ -126,6 +126,7 @@ scanned.
 | `←`, `h`, `Esc` | back one level |
 | `Enter` | list everything that can be done here, with its key |
 | `g` | open GitUI in the repository |
+| `e` | open the repository in an external tool — an editor, an IDE |
 | `Space` | mark a row |
 | `p` | push the selected repository |
 | `b` | rebase onto the upstream — what clears a refused push |
@@ -234,6 +235,39 @@ are stashed; untracked files do not stop a rebase and stay where they are.
 all. It refuses when there are uncommitted changes, and if the stash no longer
 applies cleanly the attempt is rolled back and the stash is kept, to be popped
 and resolved in gitui.
+
+## External tools
+
+`e` lists the programs you have set up and starts one for the repository under
+the cursor: the digit in front of a tool starts it straight away, `Enter` starts
+the one the cursor is on. It works from the list, the commit tree, the diff and
+the `Enter` menu.
+
+`a` in that list adds a tool — a name, a command, and whether it runs in this
+terminal or in a window of its own. Tools are kept in
+`~/.config/unpushed/config.toml` (or under `$XDG_CONFIG_HOME`), which is also
+where you change or remove them:
+
+```toml
+[[tool]]
+name    = "Helix"
+command = "hx ."
+
+[[tool]]
+name    = "VS Code"
+command = "code ."
+detach  = true
+```
+
+- **`command`** is a shell command line, run with the repository as working
+  directory. The repository's path is also in `$UNPUSHED_REPO`.
+- **`detach`** is for programs that open their own window: the tool is started
+  and the list stays where it is. Without it the tool gets the terminal, as
+  gitui does, and the row is read again when it exits.
+
+Adding a tool appends to the file and leaves the rest of it — comments
+included — as you wrote it. A file that does not parse stops the interface from
+starting and says where the mistake is, rather than quietly showing no tools.
 
 ## Reading the table
 

@@ -9,7 +9,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Row as TableRow, Table};
 use ratatui::Frame;
 
-use crate::app::{Activity, App, Diff, Focus, Item, Level, Menu, Mode, Panel, Row, View};
+use crate::app::{
+    Activity, App, Diff, Focus, Item, Level, Menu, Mode, Panel, Row, ToolDraft, ToolField,
+    ToolPicker, View,
+};
 use crate::commits::LineKind;
 use crate::model::{Divergence, MainState, ScanOutcome, UpstreamState};
 
@@ -18,15 +21,15 @@ fn help(app: &App) -> &'static str {
     match app.focus() {
         Focus::List => {
             "j/k · PgUp/PgDn select · Enter actions · → commits · p push · b/B rebase · \
-             s/S stash · g gitui · Space mark · A/P push many · f/F fetch · r/R refresh · / filter · a all · q quit"
+             s/S stash · g gitui · e tools · Space mark · A/P push many · f/F fetch · r/R refresh · / filter · a all · q quit"
         }
         Focus::Panel => {
             "j/k · PgUp/PgDn move · Space fold · → open · ← back · Enter actions · p push · \
-             b/B rebase · s/S stash · g gitui · f fetch · r refresh · q quit"
+             b/B rebase · s/S stash · g gitui · e tools · f fetch · r refresh · q quit"
         }
         Focus::Diff => {
             "j/k · PgUp/PgDn · Home/End scroll · ← back · Enter actions · p push · \
-             b/B rebase · s/S stash · g gitui · q quit"
+             b/B rebase · s/S stash · g gitui · e tools · q quit"
         }
     }
 }
@@ -61,6 +64,8 @@ pub fn draw(frame: &mut Frame, app: &App) {
     match &app.mode {
         Mode::Confirm(confirm) => draw_confirm(frame, confirm, frame.area()),
         Mode::Menu(menu) => draw_menu(frame, app, menu, frame.area()),
+        Mode::Tools(picker) => draw_tools(frame, app, picker, frame.area()),
+        Mode::AddTool(draft) => draw_add_tool(frame, app, draft, frame.area()),
         _ => {}
     }
 }
@@ -576,6 +581,10 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
 
     let help = match app.mode {
         Mode::Confirm(_) => "y push · n cancel · j/k · PgUp/PgDn · Home/End scroll",
+        Mode::Tools(_) => "1–9 start · j/k select · Enter start · a add · Esc close",
+        Mode::AddTool(_) => {
+            "Tab · ↑/↓ field · Space switch · Enter next, saves on the last line · Esc back"
+        }
         _ => help(app),
     };
     lines.push(Line::from(Span::styled(
@@ -648,6 +657,192 @@ fn draw_menu(frame: &mut Frame, app: &App, menu: &Menu, area: Rect) {
         ),
         popup,
     );
+}
+
+/// The external tools, each with the digit that starts it, and the line that
+/// adds another.
+fn draw_tools(frame: &mut Frame, app: &App, picker: &ToolPicker, area: Rect) {
+    let name = app
+        .rows
+        .get(picker.repo)
+        .map(|r| r.repo.name.as_str())
+        .unwrap_or("?");
+    let title = format!(" {name} — open with ");
+    let file = config_file(app);
+
+    let name_width = app
+        .tools
+        .iter()
+        .map(|tool| tool.name.chars().count())
+        .max()
+        .unwrap_or(0)
+        .max("Add tool …".chars().count());
+
+    let dim = Style::default().fg(Color::DarkGray);
+    let mut lines = vec![Line::from("")];
+    if app.tools.is_empty() {
+        lines.push(Line::from(Span::styled("  No tools yet.", dim)));
+        lines.push(Line::from(""));
+    }
+    for (index, tool) in app.tools.iter().enumerate() {
+        let base = selected_style(index == picker.cursor);
+        // Only the first nine have a digit; the rest are reached by cursor.
+        let digit = if index < 9 {
+            (index + 1).to_string()
+        } else {
+            " ".to_string()
+        };
+        let mut spans = vec![
+            Span::styled("  ", base),
+            Span::styled(digit, base.fg(Color::Yellow).add_modifier(Modifier::BOLD)),
+            Span::styled("   ", base),
+            Span::styled(format!("{:<name_width$}", tool.name), base),
+            Span::styled("   ", base),
+            Span::styled(tool.command.clone(), base.fg(Color::DarkGray)),
+        ];
+        if tool.detach {
+            spans.push(Span::styled("   own window", base.fg(Color::Cyan)));
+        }
+        spans.push(Span::styled("  ", base));
+        lines.push(Line::from(spans));
+    }
+    let base = selected_style(picker.cursor >= app.tools.len());
+    lines.push(Line::from(vec![
+        Span::styled("  ", base),
+        Span::styled("a", base.fg(Color::Yellow).add_modifier(Modifier::BOLD)),
+        Span::styled("   ", base),
+        Span::styled(format!("{:<name_width$}", "Add tool …"), base),
+        Span::styled("  ", base),
+    ]));
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(format!("  {file}"), dim)));
+    lines.push(Line::from(Span::styled("  Esc  close", dim)));
+
+    let width = lines
+        .iter()
+        .map(Line::width)
+        .max()
+        .unwrap_or(30)
+        .max(title.chars().count())
+        + 2;
+    let height = lines.len() as u16 + 2;
+    let popup = centered(
+        (width as u16).min(area.width),
+        height.min(area.height),
+        area,
+    );
+
+    frame.render_widget(Clear, popup);
+    frame.render_widget(
+        Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(title)),
+        popup,
+    );
+}
+
+/// The form for a new tool. Three lines, the active one marked, and where
+/// the result is written — the file is also the place to change it later.
+fn draw_add_tool(frame: &mut Frame, app: &App, draft: &ToolDraft, area: Rect) {
+    let width = 72.min(area.width.saturating_sub(4)).max(30);
+    // Borders, two spaces of margin either side, the label column, the cursor.
+    let room = (width as usize).saturating_sub(2 + 4 + LABEL_WIDTH + 1);
+
+    let dim = Style::default().fg(Color::DarkGray);
+    let text_field = |label: &str, text: &str, field: ToolField| {
+        let active = draft.field == field;
+        let mut spans = vec![
+            Span::raw("  "),
+            Span::styled(format!("{label:<LABEL_WIDTH$}"), field_style(active)),
+            Span::raw(tail(text, room).to_string()),
+        ];
+        if active {
+            spans.push(Span::styled("▏", Style::default().fg(Color::Magenta)));
+        }
+        Line::from(spans)
+    };
+    let choice = |label: &'static str, chosen: bool| {
+        let mark = if chosen { "(•) " } else { "( ) " };
+        let style = if chosen {
+            Style::default().add_modifier(Modifier::BOLD)
+        } else {
+            dim
+        };
+        Span::styled(format!("{mark}{label}   "), style)
+    };
+
+    let lines = vec![
+        Line::from(""),
+        text_field("Name", &draft.name, ToolField::Name),
+        text_field("Command", &draft.command, ToolField::Command),
+        Line::from(vec![
+            Span::raw("  "),
+            Span::styled(
+                format!("{:<LABEL_WIDTH$}", "Runs in"),
+                field_style(draft.field == ToolField::Detach),
+            ),
+            choice("this terminal", !draft.detach),
+            choice("its own window", draft.detach),
+        ]),
+        Line::from(""),
+        Line::from(Span::styled(
+            "  The command is a shell line, run inside the repository.",
+            dim,
+        )),
+        Line::from(Span::styled(
+            format!("  Saved to {}", config_file(app)),
+            dim,
+        )),
+    ];
+
+    let popup = centered(width, lines.len() as u16 + 2, area);
+    frame.render_widget(Clear, popup);
+    frame.render_widget(
+        Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(" Add tool ")),
+        popup,
+    );
+}
+
+/// Width of the label column in the add-tool form.
+const LABEL_WIDTH: usize = 10;
+
+fn field_style(active: bool) -> Style {
+    if active {
+        Style::default()
+            .fg(Color::Magenta)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default()
+    }
+}
+
+fn selected_style(selected: bool) -> Style {
+    if selected {
+        Style::default()
+            .bg(Color::Indexed(238))
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default()
+    }
+}
+
+/// The end of `text` that fits into `room` columns. While typing it is the
+/// end that matters: that is where the cursor is.
+fn tail(text: &str, room: usize) -> &str {
+    let count = text.chars().count();
+    if count <= room {
+        return text;
+    }
+    let start = text
+        .char_indices()
+        .nth(count - room)
+        .map_or(0, |(at, _)| at);
+    &text[start..]
+}
+
+fn config_file(app: &App) -> String {
+    match &app.config_file {
+        Some(path) => path.display().to_string(),
+        None => "no configuration file — there is no home directory".to_string(),
+    }
 }
 
 fn draw_confirm(frame: &mut Frame, confirm: &crate::app::Confirm, area: Rect) {
