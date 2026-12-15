@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-`unpushed` is a Rust TUI/CLI that shows unpushed commits and dirty state across all git checkouts exactly one level below a directory, and can fetch/push/rebase from the list. MSRV is Rust 1.88.
+`unpushed` is a Rust TUI/CLI that shows unpushed commits and dirty state across all git checkouts exactly one level below a directory — plus, when that directory lies inside a repository, that repository and the checkouts in its ignored directories — and can fetch/push/rebase from the list. MSRV is Rust 1.88.
 
 ## Commands
 
@@ -22,7 +22,7 @@ cargo fmt --check
 
 The library crate (`src/lib.rs`) exists only to serve the binary and tests — no stable API. The split keeps the data path separate from the interface:
 
-- **Read path (local only, `git2`)**: `discover` finds direct child dirs containing `.git` (deliberately no recursion) → `scan` reads status in parallel into `model` types → `commits` loads unpushed commits/diffs on demand for the opened row.
+- **Read path (local only, `git2`)**: `discover` finds direct child dirs containing `.git` (deliberately no general recursion); when the base lies inside a repository at any depth, that repository is listed first and its ignored directories are searched one level deep, so the list is the same from anywhere inside it → `scan` reads status in parallel into `model` types → `commits` loads unpushed commits/diffs on demand for the opened row.
 - **Write path (`git` subprocesses)**: `git.rs` runs fetch, push and rebase via the real `git` binary so SSH agent, credential helpers and user config just work. Prompts are suppressed (`GIT_TERMINAL_PROMPT=0`, `ssh -o BatchMode=yes`) because jobs run in parallel. `git2` is built with default features off and vendored/static libgit2 — do not enable its network features.
 - **Interface**: `app.rs` is pure state + key handling with no terminal or process code; key handlers return an `Action` (`Start(Vec<Job>)`, `OpenGitui`, `Quit`). `tui.rs` owns the terminal, the event loop and the worker pool that executes those jobs. Input is polled on the main thread (no reader thread) so gitui can take over stdin. `ui.rs` renders with ratatui; `highlight.rs` + `worddiff.rs` colour the diff view; `table.rs` is the non-interactive output.
 - **`src/cli.rs`** is the single source for the parser, help, man page and completions. `build.rs` `include!`s it and generates `man/` and `completions/` (git-ignored artefacts). Keep `cli.rs` free of crate-internal types and use `//` comments, not `//!` (not allowed at an `include!` site). Add options there, not in `main.rs`.

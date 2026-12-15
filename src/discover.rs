@@ -1,25 +1,147 @@
 //! Finding checkouts below a base directory.
 //!
 //! Exactly one level is searched: every direct child directory is tested for a
-//! `.git` entry. There is deliberately no recursion. In the surveyed layout
-//! 79% of repositories sit inside another repository, so stopping at the first
-//! `.git` would miss them — and descending through everything would mean
-//! walking 93k directories. Pointing the tool at the directory that holds the
-//! checkouts sidesteps both problems.
+//! `.git` entry. There is deliberately no general recursion. In the surveyed
+//! layout 79% of repositories sit inside another repository, so stopping at
+//! the first `.git` would miss them — and descending through everything would
+//! mean walking 93k directories.
+//!
+//! The one exception is the repository the base directory itself lies in, at
+//! whatever depth. Such a "meta" repository typically keeps its checkouts in
+//! an ignored directory, so it is listed first and its ignored directories are
+//! searched — again only one level deep. What git ignores is a short, cheap
+//! list, and it is exactly where checkouts inside a repository live.
 
+use std::collections::{HashMap, HashSet};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use git2::{Repository, StatusOptions};
 
 use crate::model::Repo;
 
 /// Collects the checkouts directly below `base`, sorted by name.
 ///
+/// When `base` lies inside a repository, that repository comes first, followed
+/// by the checkouts directly below `base`, directly below the repository root
+/// and in the repository's ignored directories. The result is therefore the
+/// same from anywhere inside the repository.
+///
 /// Entries that cannot be read are skipped rather than failing the whole scan;
 /// only an unreadable `base` is reported as an error.
 pub fn discover(base: &Path) -> io::Result<Vec<Repo>> {
+    let mut repos = children(base)?;
+
+    let Some(root) = enclosing(base) else {
+        repos.sort_by(|a, b| a.name.cmp(&b.name));
+        return Ok(repos);
+    };
+
+    repos.extend(children(&root.path).unwrap_or_default());
+    repos.extend(root.nested);
+
+    // The same checkout is reachable through `base`, the root and an ignored
+    // directory, and through a symlinked path as well, so compare what the
+    // paths resolve to.
+    let root_key = resolved(&root.path);
+    let mut seen = HashSet::from([root_key.clone()]);
+    repos.retain(|repo| seen.insert(resolved(&repo.path)));
+
+    // Two ignored directories may hold a checkout of the same name; the path
+    // below the root tells them apart.
+    let mut count: HashMap<String, usize> = HashMap::new();
+    for repo in &repos {
+        *count.entry(repo.name.clone()).or_default() += 1;
+    }
+    for repo in &mut repos {
+        if count[&repo.name] < 2 && repo.name != root.name {
+            continue;
+        }
+        if let Some(relative) = resolved(&repo.path)
+            .strip_prefix(&root_key)
+            .ok()
+            .and_then(|p| p.to_str())
+        {
+            repo.name = relative.to_string();
+        }
+    }
+
+    repos.sort_by(|a, b| a.name.cmp(&b.name));
+    repos.insert(
+        0,
+        Repo {
+            name: root.name,
+            path: root.path,
+        },
+    );
+    Ok(repos)
+}
+
+/// The repository `base` lies in, with the checkouts its ignored directories
+/// hold.
+struct Enclosing {
+    name: String,
+    path: PathBuf,
+    nested: Vec<Repo>,
+}
+
+/// Looks for a repository at `base` or above it, the way git does. Anything
+/// that keeps it from being opened or named means "none": the direct children
+/// of `base` are still listed, and a broken checkout among them still shows up
+/// as a failed scan.
+fn enclosing(base: &Path) -> Option<Enclosing> {
+    let git = Repository::discover(base).ok()?;
+    let path = git.workdir()?.to_path_buf();
+    let name = resolved(&path).file_name()?.to_str()?.to_string();
+    let nested = ignored_checkouts(&git, &path);
+    Some(Enclosing { name, path, nested })
+}
+
+/// Checkouts in the ignored directories of `git`: an ignored directory that is
+/// a checkout itself, or else the checkouts directly below it.
+fn ignored_checkouts(git: &Repository, root: &Path) -> Vec<Repo> {
+    let mut options = StatusOptions::new();
+    options
+        .include_ignored(true)
+        // An ignored directory is reported as one entry; what is inside is
+        // looked at here, one level deep, instead of being listed by git.
+        .recurse_ignored_dirs(false)
+        // Untracked directories are walked only because an ignored directory
+        // may sit inside one; the untracked entries themselves are skipped.
+        .include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .exclude_submodules(true);
+
+    let Ok(statuses) = git.statuses(Some(&mut options)) else {
+        return Vec::new();
+    };
+
+    let mut repos = Vec::new();
+    for entry in statuses.iter() {
+        if !entry.status().is_ignored() {
+            continue;
+        }
+        let Ok(relative) = entry.path() else {
+            continue;
+        };
+        let path = root.join(relative.trim_end_matches('/'));
+        if !path.is_dir() {
+            continue;
+        }
+        if is_git_checkout(&path) {
+            repos.extend(named(path));
+        } else {
+            repos.extend(children(&path).unwrap_or_default());
+        }
+    }
+    repos
+}
+
+/// The checkouts directly below `dir`, in no particular order.
+fn children(dir: &Path) -> io::Result<Vec<Repo>> {
     let mut repos = Vec::new();
 
-    for entry in std::fs::read_dir(base)? {
+    for entry in std::fs::read_dir(dir)? {
         let Ok(entry) = entry else { continue };
         let path = entry.path();
 
@@ -33,18 +155,21 @@ pub fn discover(base: &Path) -> io::Result<Vec<Repo>> {
         if !is_dir || !is_git_checkout(&path) {
             continue;
         }
-
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        repos.push(Repo {
-            name: name.to_string(),
-            path,
-        });
+        repos.extend(named(path));
     }
 
-    repos.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(repos)
+}
+
+/// A row for `path`, labelled with its directory name. Names that are not
+/// UTF-8 cannot be shown and are skipped.
+fn named(path: PathBuf) -> Option<Repo> {
+    let name = path.file_name()?.to_str()?.to_string();
+    Some(Repo { name, path })
+}
+
+fn resolved(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// A checkout has a `.git` entry — a directory normally, or a file when it is
@@ -56,7 +181,6 @@ fn is_git_checkout(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     struct TempDir(PathBuf);
 
@@ -138,6 +262,160 @@ mod tests {
 
         let found = discover(&tmp.0).unwrap();
         assert_eq!(found.len(), 1);
+    }
+
+    /// A real repository, as the search for an enclosing one opens it.
+    fn git(dir: &Path, args: &[&str]) {
+        std::fs::create_dir_all(dir).unwrap();
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// A meta repository that ignores `ignored`, each a directory pattern.
+    fn meta(tmp: &TempDir, ignored: &[&str]) -> PathBuf {
+        let root = tmp.0.join("meta");
+        git(&root, &["init", "-q"]);
+        std::fs::write(root.join(".gitignore"), ignored.join("\n") + "\n").unwrap();
+        root
+    }
+
+    fn names(base: &Path) -> Vec<String> {
+        discover(base)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.name)
+            .collect()
+    }
+
+    #[test]
+    fn a_meta_repository_comes_first_with_the_checkouts_it_ignores() {
+        let tmp = TempDir::new("meta");
+        let root = meta(&tmp, &["projects/"]);
+        git(&root.join("projects/web"), &["init", "-q"]);
+        git(&root.join("projects/api"), &["init", "-q"]);
+
+        let found = discover(&root).unwrap();
+        let names: Vec<_> = found.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, vec!["meta", "api", "web"]);
+        assert!(found[1].path.ends_with("projects/api"));
+    }
+
+    /// The list does not depend on where inside the repository one stands.
+    #[test]
+    fn the_enclosing_repository_is_found_from_any_depth() {
+        let tmp = TempDir::new("meta-depth");
+        let root = meta(&tmp, &["projects/"]);
+        git(&root.join("projects/api"), &["init", "-q"]);
+        git(&root.join("projects/web"), &["init", "-q"]);
+        let deep = root.join("docs/x/y");
+        std::fs::create_dir_all(&deep).unwrap();
+
+        let expected = vec!["meta", "api", "web"];
+        assert_eq!(names(&root.join(".")), expected);
+        assert_eq!(names(&root.join("projects")), expected);
+        assert_eq!(names(&deep), expected);
+    }
+
+    /// The nearest repository wins, as it does for git itself.
+    #[test]
+    fn inside_a_nested_checkout_only_that_checkout_is_listed() {
+        let tmp = TempDir::new("meta-inner");
+        let root = meta(&tmp, &["projects/"]);
+        let src = root.join("projects/api/src");
+        git(&root.join("projects/api"), &["init", "-q"]);
+        git(&root.join("projects/web"), &["init", "-q"]);
+        std::fs::create_dir_all(&src).unwrap();
+
+        assert_eq!(names(&src), vec!["api"]);
+    }
+
+    /// `projects/*` ignores the checkouts rather than their directory.
+    #[test]
+    fn an_ignored_directory_that_is_a_checkout_is_listed() {
+        let tmp = TempDir::new("meta-self");
+        let root = meta(&tmp, &["projects/*", "scratch/"]);
+        git(&root.join("projects/api"), &["init", "-q"]);
+        git(&root.join("scratch"), &["init", "-q"]);
+
+        assert_eq!(names(&root), vec!["meta", "api", "scratch"]);
+    }
+
+    #[test]
+    fn ignored_directories_are_searched_one_level_deep() {
+        let tmp = TempDir::new("meta-deep");
+        let root = meta(&tmp, &["projects/"]);
+        git(&root.join("projects/api"), &["init", "-q"]);
+        git(&root.join("projects/group/hidden"), &["init", "-q"]);
+
+        assert_eq!(names(&root), vec!["meta", "api"]);
+    }
+
+    /// An ignored directory further down is found whether what leads to it
+    /// is tracked or not.
+    #[test]
+    fn ignored_directories_below_the_top_level_are_searched() {
+        let tmp = TempDir::new("meta-below");
+        let root = meta(&tmp, &["checkouts/"]);
+        std::fs::create_dir_all(root.join("tracked")).unwrap();
+        std::fs::write(root.join("tracked/file"), "x\n").unwrap();
+        git(&root, &["add", "tracked/file"]);
+        git(&root.join("tracked/checkouts/api"), &["init", "-q"]);
+        git(&root.join("untracked/checkouts/web"), &["init", "-q"]);
+
+        assert_eq!(names(&root), vec!["meta", "api", "web"]);
+    }
+
+    #[test]
+    fn a_checkout_that_is_not_ignored_is_listed_once() {
+        let tmp = TempDir::new("meta-mixed");
+        let root = meta(&tmp, &["projects/"]);
+        git(&root.join("direct"), &["init", "-q"]);
+        git(&root.join("projects/api"), &["init", "-q"]);
+
+        assert_eq!(names(&root), vec!["meta", "api", "direct"]);
+        assert_eq!(names(&root.join("projects")), vec!["meta", "api", "direct"]);
+    }
+
+    #[test]
+    fn equal_names_are_told_apart_by_their_path() {
+        let tmp = TempDir::new("meta-names");
+        let root = meta(&tmp, &["projects/", "archive/"]);
+        git(&root.join("projects/api"), &["init", "-q"]);
+        git(&root.join("archive/api"), &["init", "-q"]);
+        git(&root.join("projects/meta"), &["init", "-q"]);
+
+        assert_eq!(
+            names(&root),
+            vec!["meta", "archive/api", "projects/api", "projects/meta"]
+        );
+    }
+
+    #[test]
+    fn a_repository_without_nested_checkouts_is_a_single_row() {
+        let tmp = TempDir::new("meta-single");
+        let root = meta(&tmp, &["target/"]);
+        std::fs::create_dir_all(root.join("target/debug")).unwrap();
+
+        assert_eq!(names(&root), vec!["meta"]);
+    }
+
+    /// An empty `.git` is no repository to open, so nothing encloses the base
+    /// and its children are listed as before.
+    #[test]
+    fn a_base_with_a_broken_git_directory_lists_its_children() {
+        let tmp = TempDir::new("meta-broken");
+        let base = tmp.checkout("workspace");
+        std::fs::create_dir_all(base.join("api/.git")).unwrap();
+
+        assert_eq!(names(&base), vec!["api"]);
     }
 
     #[test]

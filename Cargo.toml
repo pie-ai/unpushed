@@ -83,6 +83,7 @@ depends = ""
 recommends = "gitui"
 extended-description = """\
 Shows every git checkout one level below a directory in a terminal interface, \
+or a repository together with the checkouts it ignores, \
 with its unpushed commits and local changes, and lets you push from the list."""
 assets = [
     ["target/release/unpushed", "usr/bin/", "755"],

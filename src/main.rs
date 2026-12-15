@@ -31,7 +31,7 @@ fn main() -> ExitCode {
 
     if repos.is_empty() {
         eprintln!(
-            "unpushed: no git checkouts directly below {}.\n\
+            "unpushed: no git checkouts directly below {}, and it is not inside one.\n\
              Only one level is searched — does the path point at the directory\n\
              that holds the checkouts?",
             args.dir.display()

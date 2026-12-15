@@ -8,6 +8,21 @@ While the version is below 1.0, breaking changes may land in minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- A repository that holds checkouts itself is recognised. When the directory
+  lies inside a git repository, at any depth, that repository is listed first
+  under its directory name, so it can be pushed from the list like the others,
+  and the checkouts in the directories it ignores follow. Checkouts of the same
+  name are told apart by their path below the repository.
+
+### Changed
+
+- Started inside a single repository, `unpushed` now lists that repository
+  instead of reporting that there are no checkouts. Started in the directory
+  that holds the checkouts of a meta repository, it lists the meta repository
+  as well.
+
 ## [0.7.0] - 2026-12-09
 
 ### Added

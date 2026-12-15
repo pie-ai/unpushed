@@ -7,6 +7,7 @@
 # Local-only notes: they reference local paths, tooling and secrets handling
 /plan.md
 /plan-release.md
+/plan-*.md
 /local
 
 # macOS Finder metadata

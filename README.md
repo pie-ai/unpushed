@@ -21,6 +21,17 @@ j/k select · Space mark · p push · A visible · P marked · g gitui · f/F fe
 Only **one level** is searched. Point it at the directory that *holds* the
 checkouts, not at the root of a tree.
 
+The exception is a repository that holds checkouts itself — a "meta" repository
+whose sub-projects are cloned into a directory it ignores. Start `unpushed`
+anywhere inside such a repository and the list is the same: the repository
+itself comes first, under its directory name, so its own commits can be pushed
+too, followed by the checkouts in the directories it ignores. Those are again
+searched one level deep, and "ignored" means whatever git ignores there,
+including your global excludes. The nearest enclosing repository counts, so
+inside one of the sub-projects only that one is listed. Third-party clones in
+ignored build directories are rows as well; clean ones stay out of the default
+view.
+
 ## Install
 
 **Homebrew** (macOS *and* Linux):
@@ -100,6 +111,7 @@ cargo install --git https://github.com/pie-ai/unpushed
 ```bash
 unpushed                  # current directory
 unpushed ~/src/checkouts  # explicit directory
+unpushed ~/src/meta       # a repository: itself plus the checkouts it ignores
 unpushed -T               # plain table instead of the interface
 ```
 
