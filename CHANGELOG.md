@@ -8,6 +8,8 @@ While the version is below 1.0, breaking changes may land in minor releases.
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-18
+
 ### Changed
 
 - The background refresh runs once a minute instead of every five seconds.
@@ -246,7 +248,8 @@ First release.
 - Plain table output (`-T`), used automatically when stdout is not a terminal.
 - Man page and shell completions for bash, zsh and fish.
 
-[Unreleased]: https://github.com/pie-ai/unpushed/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/pie-ai/unpushed/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/pie-ai/unpushed/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/pie-ai/unpushed/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/pie-ai/unpushed/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/pie-ai/unpushed/compare/v0.5.0...v0.6.0
