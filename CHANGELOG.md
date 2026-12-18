@@ -8,6 +8,25 @@ While the version is below 1.0, breaking changes may land in minor releases.
 
 ## [Unreleased]
 
+### Changed
+
+- The background refresh runs once a minute instead of every five seconds.
+  Each round looks at every tracked file of every repository, which added up
+  with large checkouts or several instances open. `r` and `R` still read at
+  once, and `--refresh 5` restores the old interval.
+
+### Fixed
+
+- A checkout whose files no longer match the stat data in its index — one that
+  was copied, restored from a backup or moved to another volume — no longer
+  has every file hashed again on each scan. The scan now writes the refreshed
+  stat data back to the index, as `git status` does, so the work is done once.
+  With the background refresh this had kept a core or two busy for as long as
+  the interface was open.
+- The background refresh waits for the previous round to finish and pauses for
+  the full interval after it. Rounds that took about as long as the interval
+  used to follow each other without a break, and longer ones overlapped.
+
 ## [0.8.0] - 2026-12-15
 
 ### Added

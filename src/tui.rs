@@ -8,7 +8,7 @@
 use std::collections::VecDeque;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -83,15 +83,18 @@ fn event_loop(
             last_tick = Instant::now();
         }
 
-        // Background refresh. Skipped while the pool still has work queued, so
-        // a slow scan cannot pile refreshes on top of each other; the timer
-        // restarts either way, which spaces them out rather than catching up.
+        // Background refresh. The interval is the pause between two rounds,
+        // counted from the moment the previous one has finished — not from
+        // when it started. Counted from the start, a round that takes about
+        // as long as the interval would be followed by the next one at once
+        // and keep the workers busy without a break; one that takes longer
+        // would have its repositories scanned twice at the same time.
         if let Some(every) = refresh {
-            if last_refresh.elapsed() >= every {
-                if pool.is_idle() {
-                    for job in app.refresh_jobs() {
-                        pool.submit(job);
-                    }
+            if !pool.is_idle() {
+                last_refresh = Instant::now();
+            } else if last_refresh.elapsed() >= every {
+                for job in app.refresh_jobs() {
+                    pool.submit(job);
                 }
                 last_refresh = Instant::now();
             }
@@ -227,6 +230,8 @@ struct Shared {
     queue: Mutex<VecDeque<Job>>,
     available: Condvar,
     stopping: AtomicBool,
+    /// Scans submitted and not yet finished, queued or running.
+    scans: AtomicUsize,
 }
 
 impl Pool {
@@ -235,6 +240,7 @@ impl Pool {
             queue: Mutex::new(VecDeque::new()),
             available: Condvar::new(),
             stopping: AtomicBool::new(false),
+            scans: AtomicUsize::new(0),
         });
 
         let workers = (0..threads.max(1))
@@ -249,13 +255,20 @@ impl Pool {
         Pool { inner, workers }
     }
 
-    /// Whether nothing is waiting to be picked up. Used to hold back a
-    /// background refresh rather than queueing work behind a slow one.
+    /// Whether a background refresh may start: nothing is waiting to be
+    /// picked up and no scan is still running.
+    ///
+    /// Only scans are counted as running. A fetch or push waiting on a slow
+    /// remote occupies one worker and reads nothing, so it does not hold back
+    /// the refresh of the other rows.
     fn is_idle(&self) -> bool {
-        self.inner.queue.lock().unwrap().is_empty()
+        self.inner.queue.lock().unwrap().is_empty() && self.inner.scans.load(Ordering::Acquire) == 0
     }
 
     fn submit(&self, job: Job) {
+        if matches!(job, Job::Scan(_)) {
+            self.inner.scans.fetch_add(1, Ordering::AcqRel);
+        }
         self.inner.queue.lock().unwrap().push_back(job);
         self.inner.available.notify_one();
     }
@@ -286,7 +299,12 @@ fn worker(inner: Arc<Shared>, repos: Arc<Vec<Repo>>, results: Sender<JobResult>)
             }
         };
 
-        for result in execute(job, &repos) {
+        let scan = matches!(job, Job::Scan(_));
+        let outcome = execute(job, &repos);
+        if scan {
+            inner.scans.fetch_sub(1, Ordering::AcqRel);
+        }
+        for result in outcome {
             if results.send(result).is_err() {
                 return;
             }
@@ -450,6 +468,27 @@ mod tests {
             let result = rx.recv_timeout(Duration::from_secs(5)).unwrap();
             assert!(matches!(result, JobResult::Scanned { .. }));
         }
+    }
+
+    /// A scan that is still running must hold back the next background
+    /// refresh, even though the queue is already empty again.
+    #[test]
+    fn the_pool_is_busy_until_its_scans_have_finished() {
+        use std::path::PathBuf;
+
+        let repos = Arc::new(vec![Repo {
+            name: "a".into(),
+            path: PathBuf::from("/definitely/not/a/repo/a"),
+        }]);
+        let (tx, rx) = channel();
+        let pool = Pool::new(2, repos, tx);
+        assert!(pool.is_idle());
+
+        pool.submit(Job::Scan(0));
+        assert!(!pool.is_idle(), "a submitted scan counts from the start");
+
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(pool.is_idle(), "the result is only sent once it is done");
     }
 
     #[test]

@@ -52,7 +52,7 @@ pub struct Cli {
     pub threads: NonZeroUsize,
 
     /// Seconds between background refreshes; 0 turns them off
-    #[arg(short = 'R', long, default_value = "5", value_name = "SECONDS")]
+    #[arg(short = 'R', long, default_value = "60", value_name = "SECONDS")]
     pub refresh: u64,
 
     /// Print discovery and scan duration (table output only)

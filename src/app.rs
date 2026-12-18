@@ -1502,7 +1502,7 @@ impl App {
     /// Scan jobs for a background refresh.
     ///
     /// Deliberately **not** passed through `begin`: these rows are not marked
-    /// busy, so no spinner flashes every few seconds and nothing is locked
+    /// busy, so no spinner flashes on every round and nothing is locked
     /// while you are about to press a key. Rows that are already working are
     /// left alone — re-reading a repository mid-push is wasted effort.
     pub fn refresh_jobs(&self) -> Vec<Job> {

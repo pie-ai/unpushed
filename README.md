@@ -120,7 +120,7 @@ unpushed -T               # plain table instead of the interface
 | `-T`, `--table` | print a table instead of the interface |
 | `-a`, `--all` | also show repositories with nothing to do (table only) |
 | `-j`, `--threads N` | parallel jobs (default 8) |
-| `-R`, `--refresh SECONDS` | background refresh interval, `0` turns it off (default 5) |
+| `-R`, `--refresh SECONDS` | background refresh interval, `0` turns it off (default 60) |
 | `-t`, `--timing` | print discovery and scan duration (table only) |
 | `-V`, `--version` | print version; `--version` also prints the repository URL |
 | `-h`, `--help` | usage |
@@ -190,13 +190,20 @@ repository then runs in the background and each row is re-read as its fetch
 lands, so the numbers update underneath you rather than being stale until you
 ask.
 
-From then on the list keeps itself current: every few seconds every repository
-is read again, so a file you change in another window shows up on its own. This
-costs nothing noticeable and is deliberately invisible — background refreshes
-show no spinner and lock nothing, because a row must never be busy at the moment
+From then on the list keeps itself current: once a minute every repository is
+read again, so a file you change in another window shows up on its own; `r` and
+`R` read at once when you do not want to wait. A read looks at every tracked
+file, which is why it is not done more often by default — `--refresh 5` brings
+the list closer to live at the price of that work every five seconds. The
+refresh is deliberately invisible: it shows no spinner and locks nothing, because a row must never be busy at the moment
 you reach for a key. Repositories that are already working are skipped, and the
 cursor stays on the repository you had selected even when the list reorders
 around it. `--refresh 0` turns it off.
+
+Like `git status`, a read refreshes the stat data in the repository's index
+when it has gone stale — after a checkout was copied or restored, say — so the
+files are compared by content once rather than on every round. Nothing else in
+the repository is written by reading it.
 
 `r` and `R` are the same thing asked for by hand, plus the remote: the local
 read is back at once and a fetch follows, so what has arrived on the remote
