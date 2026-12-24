@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>unpushed — overview of unpushed commits across many git checkouts</title>
-<meta name="description" content="A terminal interface over every git checkout one level below a directory: what is not pushed, what is dirty, and push from the list.">
+<meta name="description" content="A terminal interface over every git checkout below a directory: what is not pushed, what is dirty, and push from the list.">
 <style>
   :root {
     color-scheme: light dark;
@@ -57,10 +57,16 @@ from the list.</p>
    ↑  backend-api   feature/login  no upstream  ↑3
    ⚠  shared-lib    main           —            on default  ⚠ 2 modified
 
-j/k select · Enter gitui · p push · Space mark · A visible · P marked · f/F fetch · …</pre>
+j/k select · Space mark · p push · A visible · P marked · g gitui · f/F fetch · …</pre>
 
-<p class="note">Only one level is searched. Point it at the directory that
-<em>holds</em> the checkouts, not at the root of a tree.</p>
+<p class="note">Outside a repository, only one level is searched. Point it at
+the directory that <em>holds</em> the checkouts, not at the root of a tree.</p>
+
+<p class="note">Inside a repository — a "meta" repository with its sub-projects
+cloned into it — the repository comes first, followed by every checkout git does
+not track, at any depth. The search stops at a checkout, and looks into an
+ignored directory only one level deep. The list is the same from anywhere inside
+the repository.</p>
 
 <h2>Install</h2>
 
@@ -156,6 +162,7 @@ install a prebuilt binary and need nothing.</p>
 <h2>Using it</h2>
 <pre><code>unpushed                  # current directory
 unpushed ~/src/checkouts  # explicit directory
+unpushed ~/src/meta       # a repository: itself plus the checkouts inside it
 unpushed -T               # plain table instead of the interface</code></pre>
 
 <table>
@@ -165,11 +172,14 @@ unpushed -T               # plain table instead of the interface</code></pre>
   <tr><td><code>←</code> / <code>Esc</code></td><td>back one level</td></tr>
   <tr><td><code>Enter</code></td><td>list everything that can be done here, with its key</td></tr>
   <tr><td><code>g</code></td><td>open GitUI in the repository</td></tr>
+  <tr><td><code>e</code></td><td>open the repository in an external tool — an editor, an IDE</td></tr>
   <tr><td><code>Space</code></td><td>mark a row</td></tr>
   <tr><td><code>p</code></td><td>push the selected repository</td></tr>
   <tr><td><code>b</code> / <code>B</code></td><td>rebase onto the upstream / onto the default branch</td></tr>
+  <tr><td><code>s</code> / <code>S</code></td><td>stash the uncommitted changes / pop the stash</td></tr>
   <tr><td><code>A</code> / <code>P</code></td><td>push every visible / marked repository</td></tr>
   <tr><td><code>f</code> / <code>F</code></td><td>fetch selected / all visible</td></tr>
+  <tr><td><code>r</code> / <code>R</code></td><td>refresh: re-read, then fetch in the background (selected / all)</td></tr>
   <tr><td><code>/</code></td><td>filter by branch or name</td></tr>
   <tr><td><code>a</code></td><td>show all repositories</td></tr>
   <tr><td><code>q</code></td><td>quit</td></tr>
@@ -187,7 +197,7 @@ two cannot disagree.</p>
 the cursor, each with the key that does it — a way to work before knowing the
 keys, and to learn them while doing so.</p>
 
-<p>The list keeps itself current: every few seconds every repository is read
+<p>The list keeps itself current: once a minute every repository is read
 again, so a file you change in another window shows up on its own. Background
 refreshes show no spinner and lock nothing — a row must never be busy at the
 moment you reach for a key. <code>--refresh 0</code> turns it off.</p>

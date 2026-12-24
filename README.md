@@ -18,19 +18,21 @@ from the list.
 j/k select · Space mark · p push · A visible · P marked · g gitui · f/F fetch · …
 ```
 
-Only **one level** is searched. Point it at the directory that *holds* the
-checkouts, not at the root of a tree.
+Outside a repository, only **one level** is searched. Point it at the
+directory that *holds* the checkouts, not at the root of a tree.
 
-The exception is a repository that holds checkouts itself — a "meta" repository
-whose sub-projects are cloned into a directory it ignores. Start `unpushed`
-anywhere inside such a repository and the list is the same: the repository
-itself comes first, under its directory name, so its own commits can be pushed
-too, followed by the checkouts in the directories it ignores. Those are again
-searched one level deep, and "ignored" means whatever git ignores there,
-including your global excludes. The nearest enclosing repository counts, so
-inside one of the sub-projects only that one is listed. Third-party clones in
-ignored build directories are rows as well; clean ones stay out of the default
-view.
+Inside a repository it is different — think of a "meta" repository whose
+sub-projects are cloned into it. Start `unpushed` anywhere inside such a
+repository and the list is the same: the repository itself comes first, under
+its directory name, so its own commits can be pushed too, followed by every
+checkout git does not track, **at any depth** of its working tree. Two limits
+keep that cheap: the search stops at a checkout, so repositories inside a
+listed checkout are not listed; and a directory git ignores is looked into only
+one level deep — it is either a checkout itself or holds checkouts directly
+below it. "Ignored" means whatever git ignores there, including your global
+excludes. The nearest enclosing repository counts, so inside one of the
+sub-projects only that one is listed. Third-party clones in ignored build
+directories are rows as well; clean ones stay out of the default view.
 
 ## Install
 
@@ -111,7 +113,7 @@ cargo install --git https://github.com/pie-ai/unpushed
 ```bash
 unpushed                  # current directory
 unpushed ~/src/checkouts  # explicit directory
-unpushed ~/src/meta       # a repository: itself plus the checkouts it ignores
+unpushed ~/src/meta       # a repository: itself plus the checkouts inside it
 unpushed -T               # plain table instead of the interface
 ```
 
@@ -134,6 +136,7 @@ scanned.
 | Key | Action |
 |-----|--------|
 | `j`/`k`, `↑`/`↓` | move the selection |
+| `PgUp`/`PgDn`, `Home`/`End` | page through the list, jump to its ends |
 | `→`, `l` | open the commit tree; again on a file opens its diff |
 | `←`, `h`, `Esc` | back one level |
 | `Enter` | list everything that can be done here, with its key |
@@ -310,9 +313,10 @@ default view.
 ```bash
 cargo test
 cargo clippy --all-targets -- -D warnings
+cargo fmt --check
 ```
 
-Tested on every push against glibc (x86_64), musl (x86_64) and macOS
+All three run in CI. Tested on every push against glibc (x86_64), musl (x86_64) and macOS
 (arm64). The musl run matters because the published Linux binaries are
 statically linked against it — what Debian and Raspberry Pi users install.
 
