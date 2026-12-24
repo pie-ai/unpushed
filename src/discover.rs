@@ -7,10 +7,13 @@
 //! mean walking 93k directories.
 //!
 //! The one exception is the repository the base directory itself lies in, at
-//! whatever depth. Such a "meta" repository typically keeps its checkouts in
-//! an ignored directory, so it is listed first and its ignored directories are
-//! searched — again only one level deep. What git ignores is a short, cheap
-//! list, and it is exactly where checkouts inside a repository live.
+//! whatever depth. Such a "meta" repository keeps its checkouts inside its own
+//! working tree, so it is listed first, followed by every checkout in it that
+//! git does not track, at any depth. They come from one `git status` walk:
+//! libgit2 reports a checkout inside an untracked directory as ignored, the
+//! same as an ignored directory, and does not descend into either. An ignored
+//! directory is then searched one level deep; a nested checkout is a row
+//! itself, and whatever lies inside it is not looked at.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -23,9 +26,9 @@ use crate::model::Repo;
 /// Collects the checkouts directly below `base`, sorted by name.
 ///
 /// When `base` lies inside a repository, that repository comes first, followed
-/// by the checkouts directly below `base`, directly below the repository root
-/// and in the repository's ignored directories. The result is therefore the
-/// same from anywhere inside the repository.
+/// by the checkouts directly below `base` and the repository root and by every
+/// checkout git reports as ignored, at any depth (see [`ignored_checkouts`]).
+/// The result is therefore the same from anywhere inside the repository.
 ///
 /// Entries that cannot be read are skipped rather than failing the whole scan;
 /// only an unreadable `base` is reported as an error.
@@ -97,8 +100,10 @@ fn enclosing(base: &Path) -> Option<Enclosing> {
     Some(Enclosing { name, path, nested })
 }
 
-/// Checkouts in the ignored directories of `git`: an ignored directory that is
-/// a checkout itself, or else the checkouts directly below it.
+/// Checkouts among the ignored entries of `git`: an entry that is a checkout
+/// itself, or else the checkouts directly below it. Besides ignored
+/// directories, libgit2 reports a checkout found inside an untracked directory
+/// as ignored, so those are found at any depth as well.
 fn ignored_checkouts(git: &Repository, root: &Path) -> Vec<Repo> {
     let mut options = StatusOptions::new();
     options
@@ -106,8 +111,9 @@ fn ignored_checkouts(git: &Repository, root: &Path) -> Vec<Repo> {
         // An ignored directory is reported as one entry; what is inside is
         // looked at here, one level deep, instead of being listed by git.
         .recurse_ignored_dirs(false)
-        // Untracked directories are walked only because an ignored directory
-        // may sit inside one; the untracked entries themselves are skipped.
+        // Untracked directories are walked because an ignored directory or a
+        // checkout may sit inside one; the untracked entries themselves are
+        // skipped.
         .include_untracked(true)
         .recurse_untracked_dirs(true)
         .exclude_submodules(true);
@@ -371,6 +377,34 @@ mod tests {
         git(&root.join("untracked/checkouts/web"), &["init", "-q"]);
 
         assert_eq!(names(&root), vec!["meta", "api", "web"]);
+    }
+
+    /// libgit2 reports a checkout inside an untracked directory as ignored, so
+    /// untracked checkouts are found at any depth, below tracked directories too.
+    #[test]
+    fn untracked_checkouts_are_found_at_any_depth() {
+        let tmp = TempDir::new("meta-untracked");
+        let root = meta(&tmp, &["vendor/"]);
+        std::fs::create_dir_all(root.join("tracked")).unwrap();
+        std::fs::write(root.join("tracked/file"), "x\n").unwrap();
+        git(&root, &["add", "tracked/file"]);
+        git(&root.join("a/b/c/deep"), &["init", "-q"]);
+        git(&root.join("tracked/x/inner"), &["init", "-q"]);
+
+        let expected = vec!["meta", "deep", "inner"];
+        assert_eq!(names(&root), expected);
+        assert_eq!(names(&root.join("a/b")), expected);
+    }
+
+    /// The walk does not enter a checkout it has found.
+    #[test]
+    fn checkouts_inside_a_found_checkout_are_not_listed() {
+        let tmp = TempDir::new("meta-stop");
+        let root = meta(&tmp, &["vendor/"]);
+        git(&root.join("work/outer"), &["init", "-q"]);
+        git(&root.join("work/outer/sub/inner"), &["init", "-q"]);
+
+        assert_eq!(names(&root), vec!["meta", "outer"]);
     }
 
     #[test]

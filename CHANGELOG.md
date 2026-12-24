@@ -8,6 +8,17 @@ While the version is below 1.0, breaking changes may land in minor releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- `--help`, the man page, the README and the project page now say which
+  checkouts are found inside a repository: every checkout git does not track,
+  at any depth, not only those in ignored directories. The search still stops
+  at a checkout and looks into an ignored directory one level deep. Outside a
+  repository nothing changed: one level, no recursion.
+- The project page listed `Enter` as opening gitui and said the list refreshes
+  every few seconds; it now matches the program (`g` opens gitui, the refresh
+  runs once a minute) and lists `e`, `s`/`S` and `r`/`R`.
+
 ## [0.8.1] - 2026-12-18
 
 ### Changed

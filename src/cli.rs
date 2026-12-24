@@ -22,13 +22,14 @@ use std::path::PathBuf;
         env!("CARGO_PKG_REPOSITORY")
     ),
     about = "Overview of unpushed commits across many git checkouts",
-    long_about = "Reads every git checkout exactly one level below DIR and shows what is \
-                  not pushed yet, together with local changes.\n\n\
-                  Only one level is searched, so point this at the directory that holds \
-                  the checkouts rather than at the root of a tree.\n\n\
+    long_about = "Reads every git checkout below DIR and shows what is not pushed yet, \
+                  together with local changes.\n\n\
+                  Outside a repository only one level is searched, so point this at the \
+                  directory that holds the checkouts rather than at the root of a tree.\n\n\
                   When DIR lies inside a git repository, at any depth, that repository \
-                  is listed first, followed by the checkouts found in the directories \
-                  it ignores.\n\n\
+                  is listed first, followed by every checkout in it that git does not \
+                  track, at any depth. The search stops at a checkout and looks into an \
+                  ignored directory only one level deep.\n\n\
                   Without a terminal on stdout a plain table is printed instead of the \
                   interface, so the command stays usable in a pipe."
 )]

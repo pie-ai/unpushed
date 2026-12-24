@@ -9,8 +9,8 @@
 //!
 //! - [`model`] — the status model, including the states that are easy to
 //!   conflate (no upstream vs. nothing to push, failed scan vs. clean).
-//! - [`discover`] — finding checkouts exactly one level below a directory, and
-//!   in the ignored directories of the repository that directory lies in.
+//! - [`discover`] — finding checkouts one level below a directory, or inside
+//!   the repository that directory lies in.
 //! - [`scan`] — reading local status in parallel, without touching the network.
 //! - [`commits`] — unpushed commits and their diffs, loaded on demand.
 //! - [`config`] — the user's configuration file: the external tools on `e`.
